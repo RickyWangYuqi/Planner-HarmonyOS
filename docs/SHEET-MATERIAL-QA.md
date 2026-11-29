@@ -1,5 +1,7 @@
 # 半模态材质降级一致性修复
 
+> 历史验收范围：文中“本轮 / 当前 / 最终”、测试数量、截图与 HAP 哈希均指所注明的验收轮次；同名构建路径可能已被后续覆盖，不能据此证明当前 HEAD。现行说明见 [README](../README.md)。
+
 日期：2026-10-26。范围：新增、编辑等共用日程半模态，以及新手教程；底部悬浮 Tabs 作为观感参照。
 
 ## 环境与复现
@@ -71,4 +73,4 @@ SHA-256：`D048FFA7BE122BE82476ACF662FB9D5D91B2500A75C54339B001670000A4EF2B`。
 
 本次证据在 `.tooling/sheet-neutral-20261026/`：`add-neutral.png`、`edit-neutral.png`、`tutorial-neutral.png`、`test-materials.log`、`build-release.log`、`install-release.log`。README 同步中性色描述，测试数量不变。
 
-本次产物覆盖了上文降级修复阶段的同路径签名包；当前 SHA-256 为 `F61717BA65BA3C1629A89C9E504447C89E96A631E606D3F8812DB471A10DC6BE`。
+本次产物覆盖了上文降级修复阶段的同路径签名包；该轮产物 SHA-256 为 `F61717BA65BA3C1629A89C9E504447C89E96A631E606D3F8812DB471A10DC6BE`。

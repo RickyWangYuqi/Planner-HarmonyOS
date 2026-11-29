@@ -1,3 +1,14 @@
+import { exportBackup, selectBackup } from '../services/BackupFile';
+import { historyCount } from '../model/LocalBackup';
+import { batchPrefix, batchSnapshot, mergeBatch } from '../model/GestureBatch';
+import { batchLink, readBatch } from '../services/GestureBatchLink';
+import { decodeTransfer, importTransfer, sharePlan, shareSchedule } from '../model/GestureTransfer';
+import { TransferInbox } from '../services/TransferInbox';
+import { TaskGestureProbe } from '../services/TaskGestureProbe';
+import { ArchivePosition } from '../components/ArchiveList';
+import { ScrollHeaderMotion } from '../theme/ScrollHeaderMotion';
+import { SheetScrollFrame } from '../components/SheetScrollFrame';
+import { HdsNavigation, HdsNavigationTitleMode, HdsNavigationTitleBarStyle, ScrollEffectType, hdsMaterial } from '@kit.UIDesignKit';
 import { ResponsiveLayout } from '../theme/ResponsiveLayout';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -16,7 +27,9 @@ import { TaskEditor } from '../components/TaskEditor';
 import { SettingsView } from '../components/SettingsView';
 import { HistoryView } from '../components/HistoryView';
 import { CheckInView } from '../components/CheckInView';
-import { validateCheckInAction } from '../model/CheckInEngine';
+import { CheckInHistoryView } from '../components/CheckInHistoryView';
+import { validateCheckInAction, previewCheckInRestore } from '../model/CheckInEngine';
+import { CheckInItem, CheckInRecord } from '../model/CheckInModel';
 import { PlanerIcon } from '../components/PlanerIcon';
 import { GroupDragVisual, GroupDragMember } from '../components/GroupDragVisual';
 import { TaskCardView } from '../components/TaskCardView';
@@ -64,11 +77,11 @@ struct Index {
   @StorageProp('planerSafeBottom') safeBottom: number = 0;
   @State data: AppData = freshData();
   @State palette: Palette = paletteFor('seasalt', false);
-  @State ready: boolean = false;
+  @State @Watch('updateGestureProbe') ready: boolean = false;
   @State loadError: string = '';
   @State saveError: string = '';
   @State saving: boolean = false;
-  @State private tutorialShown: boolean = false;
+  @State @Watch('updateGestureProbe') private tutorialShown: boolean = false;
   @State private tutorialEntered: boolean = false;
   @State private tutorialProgress: TutorialProgress = new TutorialProgress();
   @State private tutorialError: string = '';
@@ -78,16 +91,39 @@ struct Index {
   private tutorialDisposed: boolean = false;
   private tutorialRevision: number = 0;
   private tutorialEntranceRevision: number = 0;
-  @State page: number = 0;
+  @State @Watch('updateGestureProbe') page: number = 0;
+  @State private overviewCovered: boolean = false;
+  private navigationRevision: number = 0;
+  @State private preferenceTitle: string = '';
   @State checkInRequestedId: string = '';
+  @State checkInRequestedKey: string = '';
   @State checkInRequestRevision: number = 0;
   private checkInSheetShown: boolean = false;
   private foregroundSyncPending: boolean = false;
-  @State private historyCreated: boolean = false;
+  private historyPosition: ArchivePosition = new ArchivePosition();
+  private checkInHistoryPosition: ArchivePosition = new ArchivePosition();
   @State modal: string = '';
-  @State sheetShown: boolean = false;
+  @State @Watch('updateGestureProbe') sheetShown: boolean = false;
+  @StorageProp('gestureArrival') @Watch('receiveTransfers') private gestureArrival: number = 0;
+  private importing: boolean = false;
+  private sharePlanId: string = '';
+  private gestureProbe: TaskGestureProbe = new TaskGestureProbe();
+  private probePageVisible: boolean = false;
+
+  private updateGestureProbe(): void {
+    if (this.context && this.probePageVisible && this.sharePlanId) {
+      this.gestureProbe.start(this.context, () => sharePlan(this.data, this.sharePlanId), '序笺打卡',
+        (text: string) => this.checkInFeedback(text));
+    } else if (this.context && this.probePageVisible && this.sheetShown && this.modal === 'edit' && !this.selectedTask.checkInId) {
+      this.gestureProbe.start(this.context, () => shareSchedule(this.selectedTask, this.editorSection), '序笺日程', (text: string) => this.checkInFeedback(text));
+    } else if (this.context && this.ready && this.probePageVisible && this.page === 0 && this.displayedTab === 0 &&
+      !this.sheetShown && !this.checkInSheetShown && !this.tutorialShown) {
+      this.gestureProbe.start(this.context, () => batchLink(batchSnapshot(this.data)), '序笺日程与打卡',
+        (message: string) => this.checkInFeedback(message));
+    } else { this.gestureProbe.stop(); }
+  }
   @State activeTab: number = 0;
-  @State displayedTab: number = 0;
+  @State @Watch('updateGestureProbe') displayedTab: number = 0;
   @State editorSection: string = 'today';
   @State selectedTask: Task = new Task();
   @State selectedHistoryDate: string = '';
@@ -98,6 +134,19 @@ struct Index {
   @State private modalPressedButton: string = '';
   private modalScroller: Scroller = new Scroller();
   @State splitRatio: number = 0.45;
+  // 仅当前会话的紧凑标题状态，不改变用户保存的分栏比例。
+  @State private homeHeaderOffset: number = 0;
+  @State private homeTitleMotion: ScrollHeaderMotion = new ScrollHeaderMotion();
+  @State private homeNativeOverscroll: number = 0;
+  private homeBounceSection: string = '';
+  @State private futureNativeOverscroll: number = 0;
+  private futureBounceActive: boolean = false;
+  private futureTouchActive: boolean = false;
+  private homeScrollReturnSection: string = '';
+  private homeTouchSection: string = '';
+  @State private homeNoticeHeight: number = 0;
+  private homeOverlayBottom: number = 0;
+  private resizingPanes: boolean = false;
   @State dragId: string = '';
   @State dragSection: string = '';
   @State dragIsGroup: boolean = false;
@@ -116,7 +165,6 @@ struct Index {
   private todayScroller: Scroller = new Scroller();
   private futureScroller: Scroller = new Scroller();
   private settingsScroller: Scroller = new Scroller();
-  private historyScroller: Scroller = new Scroller();
   private timer: number = -1;
   private saveRevision: number = 0;
   private anchorRevision: number = 0;
@@ -184,6 +232,12 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.probePageVisible = false;
+    this.gestureProbe.stop();
+    this.homeTitleMotion.disappear();
+    this.homeNativeOverscroll = 0;
+    this.homeBounceSection = '';
+    this.futureNativeOverscroll = 0; this.futureBounceActive = false; this.futureTouchActive = false;
     this.tutorialDisposed = true;
     this.anchorRevision++;
     this.anchorPending = false;
@@ -193,10 +247,18 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.probePageVisible = false;
+    this.gestureProbe.stop();
+    this.homeTitleMotion.disappear();
+    this.homeNativeOverscroll = 0;
+    this.homeBounceSection = '';
+    this.futureNativeOverscroll = 0; this.futureBounceActive = false; this.futureTouchActive = false;
     this.resetDrag();
   }
 
   onPageShow(): void {
+    this.probePageVisible = true;
+    this.updateGestureProbe();
     this.checkDate();
   }
 
@@ -215,7 +277,7 @@ struct Index {
     }
     // 打卡弹层交给系统返回手势关闭，并由回调同步状态。
     if (this.checkInSheetShown) return false;
-    if (this.page === 3) {
+    if (this.page >= 3) {
       this.navigate(2);
       return true;
     }
@@ -236,7 +298,8 @@ struct Index {
       this.checkDate();
       this.dispatch(new AppAction('CHECKIN_SYNC'));
       this.restoreAnchor();
-      this.initializeTutorial();
+      this.initializeTutorial(TransferInbox.pending.length === 0);
+      this.receiveTransfers();
       // 启动时先与桌面卡片对齐一次：卡片可能停在上次退出前的状态。
       this.syncForm();
     } catch (error) {
@@ -244,7 +307,37 @@ struct Index {
     }
   }
 
-  private async initializeTutorial(): Promise<void> {
+  // 所有导入由首页的数据所有者串行提交，沿用同一保存队列、备份和桌面卡片刷新。
+  private async receiveTransfers(): Promise<void> {
+    if (!this.context || !this.ready || this.importing || !TransferInbox.pending.length) return;
+    this.importing = true;
+    try {
+      if (!this.saving && !this.saveError) await this.adoptExternalChange();
+      this.checkDate();
+      while (TransferInbox.pending.length) {
+        const uri = TransferInbox.pending.shift()!;
+        try {
+          let next: AppData;
+          let message: string;
+          if (uri.startsWith(batchPrefix)) {
+            const json = await readBatch(uri);
+            const merged = mergeBatch(this.data, json);
+            next = merged.data; message = merged.message();
+          } else {
+            const transfer = decodeTransfer(uri);
+            next = importTransfer(this.data, transfer);
+            message = next === this.data ? '本机已有此项' : (transfer.plan ? '已添加到打卡' : '已添加到日程');
+          }
+          const changed = next !== this.data;
+          if (changed) this.data = next;
+          if (changed || this.saveError) await this.persist();
+          this.checkInFeedback(this.saveError ? '接收内容尚未保存，请在页面重试' : message);
+        } catch (_) { this.checkInFeedback('无法读取传来的内容'); }
+      }
+    } finally { this.importing = false; }
+  }
+
+  private async initializeTutorial(autoShow: boolean): Promise<void> {
     if (!this.context) return;
     try {
       const progress = await this.tutorialStore.load(this.context);
@@ -256,7 +349,7 @@ struct Index {
       this.tutorialError = '教程进度暂不可用';
     }
     this.tutorialLoading = false;
-    if (shouldAutoTutorial(this.tutorialProgress)) this.openTutorial();
+    if (autoShow && shouldAutoTutorial(this.tutorialProgress)) this.openTutorial();
   }
 
   private openTutorial(): void {
@@ -264,6 +357,7 @@ struct Index {
     this.resetDrag();
     this.tutorialEntranceRevision++;
     this.tutorialEntered = false;
+    this.homeTitleMotion.disappear();
     this.tutorialShown = true;
   }
 
@@ -317,7 +411,7 @@ struct Index {
       this.tutorialError = '教程进度未保存';
       if (!this.tutorialShown) {
         try {
-          this.getUIContext().getPromptAction().showToast({ message: '教程进度保存失败，下次可能再次显示。可从设置回看并重试。' });
+          this.getUIContext().getPromptAction().showToast(Materials.toast({ message: '教程进度保存失败，下次可能再次显示。可从我的页面回看并重试。' }));
         } catch (toastError) { console.warn('无法显示教程进度提示'); }
       }
     }
@@ -385,7 +479,9 @@ struct Index {
     if (!this.context || !this.ready) return false;
     if (this.saving || this.dragId || this.dragIsGroup) return false;
     try {
+      const revision = this.saveRevision;
       const raw: string = await this.storage.readRaw(this.context);
+      if (revision !== this.saveRevision || this.saving) return false;
       if (!raw) return false;
       if (raw === this.adoptedRaw) return true;
       const data: AppData = normalizeData(JSON.parse(raw) as AppData);
@@ -537,9 +633,16 @@ struct Index {
     if (page < 3) {
       this.tabsController.changeIndex(page);
     }
-    this.getUIContext().animateTo(Motion.spring(), () => {
-      // 历史页首次访问才建树，避免启动时默认位置到右侧隐藏位置产生退场动画。
-      if (page === 3) this.historyCreated = true;
+    const revision = ++this.navigationRevision;
+    if (page < 3) this.overviewCovered = false;
+    const transition = Motion.spring();
+    transition.onFinish = () => {
+      if (revision === this.navigationRevision && this.page === page && page >= 3) this.overviewCovered = true;
+    };
+    this.getUIContext().animateTo(transition, () => {
+      if (page === 7) this.preferenceTitle = '数据导出与导入';
+      if (page === 5 || page === 6) this.preferenceTitle = page === 5 ? '日程偏好' : '外观主题';
+      this.homeTitleMotion.disappear();
       this.page = page;
     });
     if (page === 0) this.restoreAnchor();
@@ -549,6 +652,7 @@ struct Index {
     this.modalPressedButton = '';
     this.stopEdgeScroll();
     this.modal = kind;
+    this.homeTitleMotion.disappear();
     this.sheetShown = true;
   }
 
@@ -613,6 +717,8 @@ struct Index {
   private openEditor(section: string, task: Task | null = null): void {
     if (task && task.checkInId) {
       this.checkInRequestedId = task.checkInId;
+      // 携带该条日程对应的周期，进入详情后编辑进度只作用于这一期。
+      this.checkInRequestedKey = task.checkInKey;
       this.navigate(1);
       this.checkInRequestRevision++;
       return;
@@ -650,6 +756,43 @@ struct Index {
     if (await this.confirmDelete(this.selectedTask)) this.closeModal();
   }
 
+  private backupBusy: boolean = false;
+
+  private async manageBackup(restore: boolean): Promise<void> {
+    if (!this.context || !this.ready || this.backupBusy) return;
+    this.backupBusy = true;
+    try {
+      if (!restore) {
+        if (!this.saving && !this.saveError) await this.adoptExternalChange();
+        if (await exportBackup(this.context, this.data)) this.checkInFeedback('备份已导出');
+        return;
+      }
+      let snapshot = await selectBackup(this.context);
+      if (!snapshot) return;
+      const schedules = snapshot.todayTasks.length + snapshot.futureTasks.length;
+      const dialog = await this.getUIContext().getPromptAction().showDialog(Materials.confirmation(this.palette, {
+        title: '从备份恢复？',
+        message: `备份含 ${schedules} 条当前及未来日程、${historyCount(snapshot)} 条历史日程、${snapshot.checkIns.length} 个打卡计划。恢复将替换本机的日程、打卡记录、分组和偏好设置。`,
+        buttons: [{ text: '取消', color: this.palette.textSoft }, { text: '替换并恢复', color: this.palette.danger }]
+      }));
+      if (dialog.index !== 1) return;
+      if (todayKey() > realDateOf(snapshot)) {
+        const rollover = new AppAction('ROLLOVER_TO');
+        rollover.key = todayKey();
+        snapshot = reduce(snapshot, rollover);
+      }
+      snapshot = reduce(snapshot, new AppAction('CHECKIN_SYNC'));
+      this.data = snapshot;
+      this.splitRatio = snapshot.settings.todayPaneRatio;
+      this.updatePalette();
+      this.restoreAnchor();
+      await this.persist();
+      this.checkInFeedback(this.saveError ? '恢复内容尚未保存，请重试保存' : '备份已恢复');
+    } catch (error) {
+      this.checkInFeedback(restore ? '导入未完成，请选择有效的序笺 JSON 备份（最大 64 MB）' : '导出未完成，请检查保存位置和可用空间（最大 64 MB）');
+    } finally { this.backupBusy = false; }
+  }
+
   private async clearHistory(): Promise<void> {
     let accepted = false;
     try {
@@ -663,6 +806,65 @@ struct Index {
       console.error('打开确认对话框失败：' + String(error));
     }
     if (accepted) this.dispatch(new AppAction('CLEAR_HISTORY'));
+  }
+
+  private openCheckInHistory(): void {
+    this.navigate(4);
+  }
+
+  // 恢复提示与实际恢复共用引擎推算：显示今天（或下一个有效日）会生成的期数与名称。
+  private async confirmRestoreCheckIn(item: CheckInItem): Promise<void> {
+    const preview: CheckInRecord | undefined = previewCheckInRestore(this.data, item.id);
+    const next = preview && preview.name ? '「' + preview.name + '」' : '需在详情中调整的下一期内容';
+    const when = preview && preview.key ? preview.key : realDateOf(this.data);
+    let accepted = false;
+    try {
+      const result = await this.getUIContext().getPromptAction().showDialog(Materials.confirmation(this.palette, {
+        title: '恢复打卡',
+        message: '将于 ' + when + ' 继续生成 ' + next + '，结束期间不占周期。计划已结束的周期记录全部保留。确定恢复吗？',
+        buttons: [{ text: '取消', color: this.palette.textSoft }, { text: '恢复', color: this.palette.accent }]
+      }));
+      accepted = result.index === 1;
+    } catch (error) {
+      console.error('打开确认对话框失败：' + String(error));
+    }
+    if (!accepted) return;
+    const action = new AppAction('CHECKIN_RESTORE');
+    action.id = item.id;
+    this.dispatch(action);
+  }
+
+  private async confirmDeleteEndedCheckIn(item: CheckInItem): Promise<void> {
+    let accepted = false;
+    try {
+      const result = await this.getUIContext().getPromptAction().showDialog(Materials.confirmation(this.palette, {
+        title: '永久删除历史打卡',
+        message: '将永久删除“' + item.name + '”、全部打卡记录及关联历史日程，无法恢复。确定删除吗？',
+        buttons: [{ text: '取消', color: this.palette.textSoft }, { text: '永久删除', color: this.palette.danger }]
+      }));
+      accepted = result.index === 1;
+    } catch (error) {
+      console.error('打开确认对话框失败：' + String(error));
+    }
+    if (!accepted) return;
+    const action = new AppAction('CHECKIN_DELETE');
+    action.id = item.id;
+    this.dispatch(action);
+  }
+
+  private async clearCheckInHistory(): Promise<void> {
+    let accepted = false;
+    try {
+      const result = await this.getUIContext().getPromptAction().showDialog(Materials.confirmation(this.palette, {
+        title: '清空历史打卡',
+        message: '将永久删除全部已结束的打卡计划、打卡记录及关联历史日程，无法恢复。进行中的打卡不受影响。确定继续吗？',
+        buttons: [{ text: '取消', color: this.palette.textSoft }, { text: '清空', color: this.palette.danger }]
+      }));
+      accepted = result.index === 1;
+    } catch (error) {
+      console.error('打开确认对话框失败：' + String(error));
+    }
+    if (accepted) this.dispatch(new AppAction('CHECKIN_CLEAR_ARCHIVE'));
   }
 
   private restoreTask(task: Task, date: string): void {
@@ -1120,7 +1322,8 @@ struct Index {
       // 只测最后一条真实日程，不把拖动提示行和末尾Blank算作未显示内容；矩形单位为vp。
       const rect = scroller.getItemRect(last);
       if (rect.width > 0 && rect.height > 0) {
-        return bounds.top + rect.y + rect.height > bounds.top + bounds.height + 1;
+        const origin = section === 'today' && !this.wideLayout && this.homeOverlayBottom > 0 ? this.todayTop : bounds.top;
+        return origin + rect.y + rect.height > bounds.top + bounds.height + 1;
       }
     } catch (error) {
       // 首次挂载或重新布局时控制器可能尚未绑定，随后didLayout会再次确认。
@@ -1172,6 +1375,200 @@ struct Index {
     if (Math.abs(this.futureTailSpace - tail) > 0.5) this.futureTailSpace = tail;
   }
 
+  private homeHeaderLayoutProgress(): number {
+    return this.wideLayout ? 0 : this.homeHeaderOffset / 60;
+  }
+
+  private homeHeaderProgress(): number {
+    // 手指移动时不叠加缓动或属性动画，文字与日程使用同一份位移。
+    return this.homeHeaderLayoutProgress();
+  }
+
+  private homeHeaderHeight(): number {
+    return 112 - 60 * this.homeHeaderLayoutProgress();
+  }
+
+  private homeTopHeight(): number {
+    return this.safeTop + this.homeHeaderHeight() + this.homeNoticeHeight;
+  }
+
+  private homeExpandedTopHeight(): number {
+    // 固定分栏的布局基准，收起让出的空间全部用于当日区，不移动未来区。
+    return this.safeTop + 112 + this.homeNoticeHeight;
+  }
+
+  private homeListLift(): number {
+    return 60 * this.homeHeaderLayoutProgress();
+  }
+
+  private homeContentInset(section: string): number {
+    // 原生留白保持不变，避免 List 调整内容偏移时抵消标题的位移。
+    return section === 'today' && !this.wideLayout ? this.homeExpandedTopHeight() + 48 : 0;
+  }
+
+  private homeHeaderStyle(): HdsNavigationTitleBarStyle {
+    return { backgroundStyle: { backgroundColor: Color.Transparent,
+      maskExtraHeight: Math.max(32, this.homeHeaderHeight() + this.homeNoticeHeight + 48 - 56 + 24) },
+      contentStyle: { titleStyle: { mainTitleColor: this.palette.text } } };
+  }
+
+  private canMoveHomeHeader(): boolean {
+    return !this.wideLayout && this.page === 0 && !this.sheetShown && !this.tutorialShown &&
+      !this.resizingPanes && !this.dragId && !this.dragIsGroup && this.floatingPhase === 'idle';
+  }
+
+  private homeTextScale(section: string = 'today'): number {
+    // 正常拉动范围按真实回弹距离成比例；极端越界限制在8%，避免文字溢出。
+    return 1 + Math.max(-72, Math.min(72, section === 'today' ? this.homeNativeOverscroll : this.futureNativeOverscroll)) / 900;
+  }
+
+  private homeTextTranslate(section: string = 'today'): number {
+    // 按真机反馈反转旧映射方向；保持连续限幅，回正完全跟随原生弹簧。
+    const distance = section === 'today' ? this.homeNativeOverscroll : this.futureNativeOverscroll;
+    return 12 * distance / (60 + Math.abs(distance));
+  }
+
+  private setListOverscroll(section: string, value: number): void {
+    if (section === 'today') this.homeNativeOverscroll = value;
+    else this.futureNativeOverscroll = value;
+  }
+
+  private setListBounceActive(section: string, active: boolean): void {
+    if (section === 'today') this.homeBounceSection = active ? 'today' : '';
+    else this.futureBounceActive = active;
+  }
+
+  private syncHomeListBounce(section: string): void {
+    if (section === 'today' ? this.homeBounceSection !== 'today' : !this.futureBounceActive) return;
+    if (!this.canMoveHomeHeader()) { this.setListOverscroll(section, 0); return; }
+    const scroller = section === 'today' ? this.todayScroller : this.futureScroller;
+    const height = section === 'today' ? this.todayHeight : this.futureHeight;
+    if (height <= 0) { this.setListOverscroll(section, 0); return; }
+    try {
+      const offset = scroller.currentOffset().yOffset;
+      const start = -this.homeContentInset(section);
+      let overscroll = Math.max(0, start - offset);
+      if (overscroll === 0) {
+        // 尾部ListItem包含提示和留白，不能把最后一条日程误当成物理底边。
+        const tail = scroller.getItemRect(this.tasks(section).length);
+        if (tail.width > 0 && tail.height > 0) {
+          const end = Math.max(start, offset + tail.y + tail.height + (section === 'today' ? 28 : 12) - height);
+          overscroll = -Math.max(0, offset - end);
+        }
+      }
+      this.setListOverscroll(section, overscroll);
+    } catch (error) {
+      // 首次绑定或切换布局时尚无有效几何，保持中性，不沿用旧回弹。
+      this.setListOverscroll(section, 0);
+    }
+  }
+
+  private animateHomeHeaderTo(target: number): void {
+    // 自动布局归位不补播端点反馈；只有真实滚动/手势到达最小时触发。
+    this.homeTitleMotion.resetFeedback();
+    this.homeTitleMotion.minimumAt(this.homeHeaderOffset, target);
+    this.getUIContext().animateTo(Motion.quick(), () => { this.homeHeaderOffset = target; });
+  }
+
+  private moveHomeHeader(delta: number): number {
+    const before = this.homeHeaderOffset;
+    this.homeHeaderOffset = Math.max(0, Math.min(60, before + delta));
+    let remaining = Infinity;
+    if (before < 60 && this.homeHeaderOffset === 60) {
+      try {
+        const tail = this.todayScroller.getItemRect(this.tasks('today').length);
+        if (tail.width > 0 && tail.height > 0) {
+          // 包含列表尾部留白，并扣除本帧交给列表的位移与标题收起让出的空间。
+          remaining = tail.y + tail.height + 28 - this.todayHeight - delta;
+        }
+      } catch (_) {
+        // 尾项尚未布局时沿用长列表的标题反馈。
+      }
+    }
+    this.homeTitleMotion.minimumAt(before, this.homeHeaderOffset, this.getUIContext(), Motion.titleMinimum(), remaining);
+    return this.homeHeaderOffset - before;
+  }
+
+  private homeListScroll(section: string, offset: number, source: ScrollSource): number {
+    // 只有真实下滑保留回顶意图；系统回弹不累计位移，由滚动后的实际位置完成展开。
+    if (!this.canMoveHomeHeader()) {
+      if (section === 'today') { this.homeScrollReturnSection = ''; this.homeTitleMotion.resetFeedback(); }
+      this.setListOverscroll(section, 0); this.setListBounceActive(section, false); return offset;
+    }
+    if (source !== ScrollSource.DRAG && source !== ScrollSource.FLING) {
+      if (source !== ScrollSource.EDGE_EFFECT) {
+        if (section === 'today') { this.homeScrollReturnSection = ''; this.homeTitleMotion.resetFeedback(); }
+        this.setListBounceActive(section, false); this.setListOverscroll(section, 0);
+      }
+      return offset;
+    }
+    if (offset !== 0) {
+      if (section === 'today') this.homeScrollReturnSection = offset < 0 ? section : '';
+      this.setListBounceActive(section, true);
+    }
+    // 未来列表只驱动自己的回弹，不消费顶部标题收放位移。
+    if (section !== 'today') return offset;
+    if (offset > 0) return offset - this.moveHomeHeader(offset);
+    const scroller = section === 'today' ? this.todayScroller : this.futureScroller;
+    // contentStartOffset 使原生起点为负值，先还原相对可操作列表顶部的距离。
+    const top = Math.max(0, scroller.currentOffset().yOffset + this.homeContentInset(section));
+    // 先让当前列表回到顶，再用这一帧剩余的下拉量展开标题，避免吞掉列表滚动。
+    if (offset < 0 && -offset > top) return offset - this.moveHomeHeader(offset + top);
+    return offset;
+  }
+
+  private homeListTouch(section: string, event: TouchEvent): void {
+    if (section === 'future') {
+      if (event.type === TouchType.Down) { this.futureTouchActive = true; this.futureBounceActive = true; }
+      else if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.futureTouchActive = false;
+      return;
+    }
+    this.homeTitleMotion.touch(event.type);
+    // 只观察触摸阶段，不截断事件或新增竞争手势；按住时完全由滚动位移驱动标题。
+    if (event.type === TouchType.Down) {
+      this.homeTouchSection = section;
+      if (this.homeBounceSection !== section) this.homeNativeOverscroll = 0;
+      this.homeBounceSection = section;
+      this.homeScrollReturnSection = '';
+    } else if (this.homeTouchSection === section &&
+      (event.type === TouchType.Up || event.type === TouchType.Cancel)) {
+      this.homeTouchSection = '';
+      if (event.type === TouchType.Up) {
+        this.expandHomeHeaderAtTop(section);
+      } else {
+        this.homeScrollReturnSection = '';
+      }
+    }
+  }
+
+  private expandHomeHeaderAtTop(section: string): void {
+    if (section !== 'today' || this.homeTouchSection !== '' || this.homeScrollReturnSection !== section ||
+      !this.canMoveHomeHeader() || this.homeHeaderOffset <= 0) return;
+    const scroller = section === 'today' ? this.todayScroller : this.futureScroller;
+    // 用滚动后的真实位置，兼容恰好到顶及负向越界回弹，不依赖最后一帧还有剩余量。
+    if (scroller.currentOffset().yOffset + this.homeContentInset(section) > 1) return;
+    this.animateHomeHeaderTo(0);
+  }
+
+  private stopHomeListScroll(section: string): void {
+    if (section === 'future') {
+      if (!this.futureTouchActive) { this.futureNativeOverscroll = 0; this.futureBounceActive = false; }
+      return;
+    }
+    // 指尖停住或位移被标题完全消费时，也可能先收到停止回调，不能提前吸附。
+    if (this.homeTouchSection !== '') return;
+    this.expandHomeHeaderAtTop(section);
+    this.settleHomeHeader();
+    if (this.homeBounceSection === section) { this.homeNativeOverscroll = 0; this.homeBounceSection = ''; }
+    if (this.homeScrollReturnSection === section) this.homeScrollReturnSection = '';
+  }
+
+  private settleHomeHeader(): void {
+    if (!this.canMoveHomeHeader() || this.homeHeaderOffset === 0 || this.homeHeaderOffset === 60) return;
+    const target = this.homeHeaderOffset >= 30 ? 60 : 0;
+    this.animateHomeHeaderTo(target);
+  }
+
   private splitBaseHeight(): number {
     // 正常屏幕沿用原比例基准，新增可视高度仅归未来区；极小窗口至少留下半区供两区分配。
     return Math.max(1, this.paneHeight - Math.min(this.futureExtension(), this.paneHeight / 2));
@@ -1213,6 +1610,11 @@ struct Index {
     bounds.top = position.y;
     bounds.width = this.getUIContext().px2vp(size.width);
     bounds.height = this.getUIContext().px2vp(size.height);
+    if (section === 'today' && !this.wideLayout && this.homeOverlayBottom > bounds.top) {
+      const bottom = bounds.top + bounds.height;
+      bounds.top = Math.min(bottom, this.homeOverlayBottom);
+      bounds.height = Math.max(0, bottom - bounds.top);
+    }
     if (section === 'future') {
       bounds.height = Math.max(0, this.futureDragBottom(bounds.top + bounds.height) - bounds.top);
     }
@@ -1586,13 +1988,21 @@ struct Index {
         }.width('100%')
           .id('list-end-' + section)
       }
-    }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: 12 })
+    }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: section === 'today' ? 28 : 12 })
       // 水平留白保持卡片宽度与横坐标；顶部收紧，浮起与阴影由根浮层绘制。
       .clipContent(ContentClipMode.BOUNDARY)
       .height('100%').scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .id('list-' + section)
+      .contentStartOffset(this.homeContentInset(section))
+      .onTouch((event: TouchEvent) => this.homeListTouch(section, event))
+      .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
+        return { offsetRemain: this.homeListScroll(section, offset, source) };
+      })
+      .onScrollStop(() => this.stopHomeListScroll(section))
       .onScrollIndex((start: number, end: number) => this.recordVisibleItems(section, start, end))
       .onDidScroll(() => {
+        this.expandHomeHeaderAtTop(section);
+        this.syncHomeListBounce(section);
         if (this.dragHoverSection === section) this.queueEdgeFrame();
         this.updateMoreBelow();
       })
@@ -1632,18 +2042,31 @@ struct Index {
   }
 
   @Builder
-  private pane(section: string) {
-    Column({ space: 4 }) {
+  private paneHeading(section: string) {
       Row({ space: 8 }) {
         Text(section === 'today' ? '当日日程' : '未来日程').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.palette.text)
+          .scale({ x: this.homeTextScale(section), y: this.homeTextScale(section), centerX: 0 })
+            .translate({ y: this.homeTextTranslate(section) })
         if (this.tasks(section).length > 0) {
           Text(this.tasks(section).length.toString()).fontSize(12).fontColor(this.palette.accent)
             .padding({ left: 8, right: 8, top: 3, bottom: 3 }).backgroundColor(this.palette.accentSoft).borderRadius(8)
+            .scale({ x: this.homeTextScale(section), y: this.homeTextScale(section), centerX: 0 })
+            .translate({ y: this.homeTextTranslate(section) })
         }
         Blank()
-        IconButton({ icon: 'plus', label: section === 'today' ? '添加当日日程' : '添加未来日程',
-          palette: this.palette, onTap: () => this.openEditor(section) })
+        Stack() {
+          IconButton({ icon: 'plus', label: section === 'today' ? '添加当日日程' : '添加未来日程',
+            palette: this.palette, onTap: () => this.openEditor(section) })
+        }.width(44).height(44).clip(false)
+          .scale({ x: this.homeTextScale(section), y: this.homeTextScale(section) })
+          .translate({ y: this.homeTextTranslate(section) })
       }.width('100%').height(44)
+  }
+
+  @Builder
+  private pane(section: string) {
+    Column({ space: 4 }) {
+      this.paneHeading(section)
       Stack({ alignContent: Alignment.Bottom }) {
         this.taskList(section)
         this.moreBelowHint(section)
@@ -1664,28 +2087,58 @@ struct Index {
   }
 
   @Builder
-  private mainPage() {
+  private homeHeader() {
     Column() {
+      Column() {
+        Row({ space: 8 }) {
+          Row().width(9).height(9).borderRadius(3).backgroundColor(this.palette.accent)
+          Text($r('app.string.brand_name')).fontSize(13).fontColor(this.palette.textSoft).fontWeight(FontWeight.Medium)
+          Blank()
+        }.width('100%').height(36).opacity(1 - this.homeHeaderProgress())
+          .scale({ x: 1 - 0.08 * this.homeHeaderProgress(), y: 1 - 0.08 * this.homeHeaderProgress(), centerX: 0 })
+          .translate({ y: -8 * this.homeHeaderProgress() })
+      }.width('100%').height(36 * (1 - this.homeHeaderLayoutProgress())).clip(false)
+        .scale({ x: this.homeTextScale(), y: this.homeTextScale(), centerX: 0 })
+            .translate({ y: this.homeTextTranslate() })
       Row({ space: 8 }) {
-        Row().width(9).height(9).borderRadius(3).backgroundColor(this.palette.accent)
-        Text($r('app.string.brand_name')).fontSize(13).fontColor(this.palette.textSoft).fontWeight(FontWeight.Medium)
-        Blank()
-      }.width('100%').height(36)
-      Row({ space: 8 }) {
-        Column({ space: 6 }) {
-          Text(formatFull(this.data.currentDate)).fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.palette.text)
+        Column({ space: 6 * (1 - this.homeHeaderLayoutProgress()) }) {
+          Column() {
+            Text(formatFull(this.data.currentDate)).fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.palette.text)
             .maxLines(1).minFontSize(16).maxFontSize(22).heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST)
-          Row({ space: 8 }) {
-            Text(this.data.todayTasks.length > 0 ? '已完成 ' + this.doneCount() + ' / ' + this.data.todayTasks.length :
-              '今天还没有日程，加一条吧').fontSize(12).fontColor(this.palette.textSoft)
-            if (this.data.todayTasks.length > 0) {
-              Progress({ value: this.doneCount(), total: this.data.todayTasks.length, type: ProgressType.Linear })
-                .width(40).color(this.palette.accent).backgroundColor(this.palette.border).style({ strokeWidth: 4 })
-            }
-          }
+            .scale({ x: 1 - 5 / 22 * this.homeHeaderProgress(), y: 1 - 5 / 22 * this.homeHeaderProgress(), centerX: 0 })
+          }.width('100%').alignItems(HorizontalAlign.Start)
+            .scale({ x: this.homeTextScale(), y: this.homeTextScale(), centerX: 0 })
+            .translate({ y: this.homeTextTranslate() })
+          Column() {
+            Row({ space: 8 }) {
+              Text(this.data.todayTasks.length > 0 ? '已完成 ' + this.doneCount() + ' / ' + this.data.todayTasks.length :
+                '今天还没有日程，加一条吧').fontSize(12).fontColor(this.palette.textSoft)
+              if (this.data.todayTasks.length > 0) {
+                Progress({ value: this.doneCount(), total: this.data.todayTasks.length, type: ProgressType.Linear })
+                  .width(40).color(this.palette.accent).backgroundColor(this.palette.border).style({ strokeWidth: 4 })
+              }
+            }.height(16).opacity(1 - this.homeHeaderProgress())
+              .translate({ y: -6 * this.homeHeaderProgress() })
+              .scale({ x: 1 - 0.06 * this.homeHeaderProgress(), y: 1 - 0.06 * this.homeHeaderProgress(), centerX: 0 })
+
+          }.height(16 * (1 - this.homeHeaderLayoutProgress())).alignItems(HorizontalAlign.Start).clip(false)
+            .scale({ x: this.homeTextScale(), y: this.homeTextScale(), centerX: 0 })
+            .translate({ y: this.homeTextTranslate() })
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        IconButton({ icon: 'calendar', label: '选择日期', palette: this.palette, onTap: () => { this.openModal('date'); } })
-      }.width('100%').padding({ top: 8, bottom: 18 })
+          .scale({ x: this.homeTitleMotion.minimumScale, y: this.homeTitleMotion.minimumScale, centerX: 0 })
+        Stack() {
+          IconButton({ icon: 'calendar', label: '选择日期', palette: this.palette, onTap: () => { this.openModal('date'); } })
+        }.width(44).height(44).clip(false)
+          .scale({ x: this.homeTextScale(), y: this.homeTextScale() })
+          .translate({ y: this.homeTextTranslate() })
+      }.width('100%').height(76 - 24 * this.homeHeaderLayoutProgress())
+        .padding({ top: 4, bottom: 4 + 12 * (1 - this.homeHeaderLayoutProgress()) })
+    }.width('100%').id('home-collapsible-header')
+  }
+
+  @Builder
+  private homeNotices() {
+    Column() {
       if (this.data.currentDate > todayKey()) {
         Row({ space: 10 }) {
           Column({ space: 4 }) {
@@ -1702,37 +2155,82 @@ struct Index {
         Text(this.saveError).fontColor(this.palette.danger).fontSize(12).width('100%').height(36)
           .onClick(() => this.persist())
       }
-      if (this.wideLayout) {
+    }.width('100%').onAreaChange((_old: Area, area: Area) => {
+      const height = Number(area.height);
+      if (Math.abs(height - this.homeNoticeHeight) > 0.5) this.homeNoticeHeight = height;
+    })
+  }
+
+  @Builder
+  private mainPage() {
+    if (this.wideLayout) {
+      Column() {
+        this.homeHeader()
+        this.homeNotices()
         Row({ space: 24 }) {
           this.widePane('today')
           this.widePane('future')
         }.width('100%').layoutWeight(1).alignItems(VerticalAlign.Top)
           .padding({ top: 8, bottom: 100 + this.safeBottom }).id('wide-schedule-panes')
-      } else {
-        Column() {
+      }.height('100%').width('100%').constraintSize({ maxWidth: ResponsiveLayout.contentWidth(this.viewportWidth) })
+        .padding({ left: ResponsiveLayout.gutter(this.viewportWidth), right: ResponsiveLayout.gutter(this.viewportWidth), top: this.safeTop })
+    } else {
+      Stack({ alignContent: Alignment.Top }) {
+        HdsNavigation() {
           Column() {
-            this.pane('today')
-          }.width('100%').height(this.todayPaneHeight())
+            Blank().height(this.homeExpandedTopHeight()).hitTestBehavior(HitTestMode.None)
+        Column() {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Stack({ alignContent: Alignment.Bottom }) {
+              this.taskList('today')
+              this.moreBelowHint('today')
+            }.width('calc(100% + 32vp)').height('calc(100% + ' + (this.homeExpandedTopHeight() + this.homeListLift()) + 'vp)')
+              .position({ x: -16, y: -this.homeExpandedTopHeight() - this.homeListLift() })
+              .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
+          }.width('100%').height(this.todayPaneHeight()).clip(false)
           Row() {
             Row().width(42).height(4).backgroundColor(this.palette.border).borderRadius(2)
           }.width('100%').height(24).justifyContent(FlexAlign.Center).id('pane-divider')
             .accessibilityText('拖动调整当日与未来区域大小')
             .gesture(PanGesture({ direction: PanDirection.Vertical, distance: 2 })
-              .onActionStart(() => { this.splitStart = this.clampSplitRatio(this.splitRatio); })
+              .onActionStart(() => { this.resizingPanes = true; this.splitStart = this.clampSplitRatio(this.splitRatio); })
               .onActionUpdate((event: GestureEvent) => {
                 this.splitRatio = this.clampSplitRatio(this.splitStart + event.offsetY / this.splitBaseHeight());
               })
-              .onActionEnd(() => this.commitRatio())
-              .onActionCancel(() => { this.splitRatio = this.data.settings.todayPaneRatio; }))
+              .onActionEnd(() => { this.resizingPanes = false; this.commitRatio(); })
+              .onActionCancel(() => { this.resizingPanes = false; this.splitRatio = this.data.settings.todayPaneRatio; }))
           Column() {
             this.pane('future')
           }.width('100%').layoutWeight(1)
-        }.width('100%').layoutWeight(1).onAreaChange((_oldArea: Area, area: Area) => {
-          this.paneHeight = Math.max(1, Number(area.height) - 24);
-        })
-      }
-    }.height('100%').width('100%').constraintSize({ maxWidth: ResponsiveLayout.contentWidth(this.viewportWidth) })
-      .padding({ left: ResponsiveLayout.gutter(this.viewportWidth), right: ResponsiveLayout.gutter(this.viewportWidth), top: this.safeTop }).backgroundColor(Color.Transparent)
+        }.width('100%').layoutWeight(1)
+          .onAreaChange((_oldArea: Area, area: Area) => {
+            const height = Number(area.height);
+            if (height > 0) this.paneHeight = Math.max(1, height - 24);
+          })
+          }.width('100%').height('100%')
+            .padding({ left: ResponsiveLayout.gutter(this.viewportWidth), right: ResponsiveLayout.gutter(this.viewportWidth) })
+            .clip(false)
+        }.width('100%').height('100%').backgroundColor(Color.Transparent)
+          .mode(NavigationMode.Stack).hideBackButton(true).hideToolBar(true)
+          .titleBar({ avoidLayoutSafeArea: true, enableComponentSafeArea: false,
+            style: { systemMaterialEffect: { materialType: hdsMaterial.MaterialType.ADAPTIVE, materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE },
+              // 当日列表起点含负的 contentStartOffset，系统 0–8 阈值会过晚触发。
+              // 保持原生空间渐变模糊，内容一进入标题下方就柔和模糊，无内容时只采样页面背景。
+              scrollEffectOpts: { enableScrollEffect: false, scrollEffectType: ScrollEffectType.GRADIENT_BLUR },
+              originalStyle: this.homeHeaderStyle(), scrollEffectStyle: this.homeHeaderStyle() },
+            content: { title: { mainTitle: '' } }
+          }).withTheme({ enableThemeColorMode: true }).titleMode(HdsNavigationTitleMode.MINI)
+        Column() {
+          this.homeHeader()
+          this.homeNotices()
+          this.paneHeading('today')
+          Blank().height(4)
+        }.width('100%').padding({ left: ResponsiveLayout.gutter(this.viewportWidth), right: ResponsiveLayout.gutter(this.viewportWidth), top: this.safeTop })
+          .id('home-underlap-header').hitTestBehavior(HitTestMode.Default).onAreaChange((_old: Area, area: Area) => {
+            this.homeOverlayBottom = Number(area.globalPosition.y) + Number(area.height);
+          })
+      }.width('100%').height('100%').constraintSize({ maxWidth: ResponsiveLayout.contentWidth(this.viewportWidth) })
+    }
   }
 
   @Builder
@@ -1833,12 +2331,12 @@ struct Index {
     }.width('100%').padding(14)
   }
 
-  @Builder
-  private dateAndRestoreContent() {
-    Column() {
+  @Builder private sheetDateAndRestoreContentHeader() {
       Column() { this.modalTitle(this.modal === 'date' ? '选择日期' : '恢复日程') }
         .width('100%').padding({ left: 20, right: 12, top: 12 })
-      Divider().color(this.palette.border)
+  }
+
+  @Builder private sheetDateAndRestoreContentScroll(topInset: () => number) {
       Scroll(this.modalScroller) {
         Column({ space: 16 }) {
           if (this.modal === 'date') {
@@ -1854,12 +2352,19 @@ struct Index {
                 content: () => { this.restoreDateBody(); } }).width('100%').transition(Motion.reveal())
             }
           }
-        }.width('100%').padding({ left: 20, right: 20, top: 16, bottom: 24 })
+        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 16, bottom: 24 })
           .alignItems(HorizontalAlign.Start)
       }.id('index-modal-scroll').width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Auto)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
         .onAreaChange(() => EditorMaterialRefresh.request(this.getUIContext()))
         .onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
+  }
+
+  @Builder
+  private dateAndRestoreContent() {
+    Column() {
+      SheetScrollFrame({ palette: this.palette, viewportId: 'index-modal-scroll',
+        header: () => { this.sheetDateAndRestoreContentHeader(); }, content: (topInset: () => number) => { this.sheetDateAndRestoreContentScroll(topInset); } }).width('100%').layoutWeight(1)
       Divider().color(this.palette.border)
       Column() {
         if (this.modal === 'date') {
@@ -1893,8 +2398,15 @@ struct Index {
   }
 
   private checkInFeedback(message: string): void {
-    try { this.getUIContext().getPromptAction().showToast({ message: message }); }
+    try { this.getUIContext().getPromptAction().showToast(Materials.toast({ message: message })); }
     catch (_) { console.warn('打卡操作反馈暂不可用'); }
+  }
+
+  private personalTabSymbol(): TabBarSymbol {
+    return {
+      normal: new SymbolGlyphModifier($r('sys.symbol.person')).fontColor([this.palette.textSoft]),
+      selected: new SymbolGlyphModifier($r('sys.symbol.person_fill')).fontColor([this.palette.accent])
+    };
   }
 
   private checkInTabSymbol(): TabBarSymbol {
@@ -1929,18 +2441,22 @@ struct Index {
               TabContent() {
                 CheckInView({ data: this.data, palette: this.palette, windowWidth: this.viewportWidth,
                   safeBottom: Math.max(0, this.safeBottom - this.tabsBottomPadding()),
-                  requestedItemId: this.checkInRequestedId, requestRevision: this.checkInRequestRevision,
+                  requestedItemId: this.checkInRequestedId, requestedKey: this.checkInRequestedKey,
+                  requestRevision: this.checkInRequestRevision,
                   saveError: this.saveError, onRetrySave: () => this.persist(),
-                  onSheetChange: (shown: boolean) => { this.checkInSheetShown = shown; },
+                  onSharePlan: (id: string) => {
+                    if (this.sharePlanId !== id) { this.sharePlanId = id; this.updateGestureProbe(); }
+                  },
+                  onSheetChange: (shown: boolean) => { this.checkInSheetShown = shown; this.updateGestureProbe(); },
                   onAction: (action: AppAction) => this.dispatch(action) })
               }.tabBar(BottomTabBarStyle.of(this.checkInTabSymbol(), '打卡')
                 .id('tab-checkin').labelStyle({ selectedColor: this.palette.accent, unselectedColor: this.palette.textSoft }))
               TabContent() {
-                SettingsView({ data: this.data, palette: this.palette, windowWidth: this.viewportWidth, scroller: this.settingsScroller,
-                  onAction: (action: AppAction) => this.dispatch(action), onHistory: () => this.navigate(3),
+                SettingsView({ active: this.displayedTab === 2 && !this.overviewCovered, onSection: (value: string) => this.navigate(value === '日程偏好' ? 5 : 6), data: this.data, palette: this.palette, windowWidth: this.viewportWidth, scroller: this.settingsScroller,
+                  onAction: (action: AppAction) => this.dispatch(action), onHistory: () => this.navigate(3), onOpenBackup: () => this.navigate(7),
+                  onCheckInHistory: () => this.openCheckInHistory(),
                   onTutorial: () => this.openTutorial() })
-                  .padding({ bottom: this.safeBottom - this.tabsBottomPadding() })
-              }.tabBar(BottomTabBarStyle.of(this.displayedTab === 2 ? $r('app.media.gearshape_fill_tab') : $r('app.media.gearshape_tab'), '设置')
+              }.tabBar(BottomTabBarStyle.of(this.personalTabSymbol(), '我的')
                 .id('tab-settings').iconStyle({ selectedColor: this.palette.accent, unselectedColor: this.palette.textSoft })
                 .labelStyle({ selectedColor: this.palette.accent, unselectedColor: this.palette.textSoft }))
             }
@@ -1950,20 +2466,36 @@ struct Index {
             .onAnimationStart((_index: number, targetIndex: number) => { this.displayedTab = targetIndex; })
             .onChange((index: number) => {
               this.displayedTab = index;
+              this.homeTitleMotion.disappear();
               this.page = index;
               this.resetDrag();
               if (index === 0) { this.restoreAnchor(); this.updateFutureTailSpace(); }
             })
-            // 首次创建使用插入转场，访问后保留实例与滚动位置；以后仍按原位移动画进出。
-            if (this.historyCreated) {
-              HistoryView({ data: this.data, palette: this.palette, windowWidth: this.viewportWidth, scroller: this.historyScroller,
+            if (this.page === 5 || this.page === 6 || this.page === 7) {
+              SettingsView({ section: this.preferenceTitle, data: this.data, onBackup: (restore: boolean) => this.manageBackup(restore),
+                palette: this.palette, windowWidth: this.viewportWidth, onSection: () => this.navigate(2),
+                onAction: (action: AppAction) => this.dispatch(action) })
+                .width('100%').height('100%').backgroundColor(this.palette.bg)
+                .transition(TransitionEffect.translate({ x: '100%' }).animation(Motion.spring()))
+                .id('personal-preferences-page')
+            }
+            if (this.page === 3) {
+              HistoryView({ history: this.data.history, palette: this.palette, windowWidth: this.viewportWidth, readingPosition: this.historyPosition,
                 onBack: () => this.navigate(2), onRestore: (task: Task, date: string) => this.restoreTask(task, date),
                 onDelete: (task: Task, date: string) => this.confirmDelete(task, date), onClear: () => this.clearHistory() })
-                .padding({ bottom: this.safeBottom - this.tabsBottomPadding() })
-                .translate({ x: this.page === 3 ? '0%' : '100%' })
                 .backgroundColor(this.palette.bg)
                 .transition(TransitionEffect.translate({ x: '100%' }).animation(Motion.spring()))
                 .id('history-page')
+            }
+            if (this.page === 4) {
+              CheckInHistoryView({ data: this.data, palette: this.palette, windowWidth: this.viewportWidth,
+                readingPosition: this.checkInHistoryPosition,
+                onBack: () => this.navigate(2), onRestore: (item: CheckInItem) => this.confirmRestoreCheckIn(item),
+                onDelete: (item: CheckInItem) => this.confirmDeleteEndedCheckIn(item),
+                onClear: () => this.clearCheckInHistory() })
+                .backgroundColor(this.palette.bg)
+                .transition(TransitionEffect.translate({ x: '100%' }).animation(Motion.spring()))
+                .id('checkin-history-page')
             }
           }.width('100%').height('100%').padding({ bottom: this.tabsBottomPadding() })
             .accessibilityLevel(this.tutorialShown ? 'no-hide-descendants' : 'auto')
@@ -1985,7 +2517,7 @@ struct Index {
           const width = Number(area.width);
           if (width <= 0 || Math.abs(width - this.viewportWidth) < 1) return;
           const wide = ResponsiveLayout.wide(width);
-          if (wide !== this.wideLayout) this.resetDrag();
+          if (wide !== this.wideLayout) { this.homeTitleMotion.disappear(); this.resetDrag(); this.homeHeaderOffset = 0; this.resizingPanes = false; }
           this.viewportWidth = width;
           this.wideLayout = wide;
         })

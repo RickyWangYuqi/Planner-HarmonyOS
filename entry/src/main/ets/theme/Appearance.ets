@@ -7,6 +7,7 @@ export class Motion {
   static springCurve(): ICurve { return curves.springMotion(0.38, 0.84, 0.12); }
   static spring(): AnimateParam { return { curve: Motion.springCurve() }; }
   static quick(): AnimateParam { return { curve: curves.springMotion(0.24, 0.88, 0.08) }; }
+  static titleMinimum(): AnimateParam { return { curve: curves.springMotion(0.3, 0.58, 0) }; }
   static drag(): AnimateParam { return { curve: curves.springMotion(0.22, 0.9, 0.08) }; }
   static theme(): AnimateParam {
     return { duration: 360, curve: curves.cubicBezierCurve(0.22, 0.0, 0.15, 1.0) };
@@ -84,11 +85,20 @@ export class Materials {
         return new uiMaterial.ImmersiveMaterial({
           style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
           materialColor: Materials.adaptiveTint(Color.Transparent),
-          interactive: true, lightEffect: {}, applyShadow: true
+          interactive: true, lightEffect: {}, applyShadow: false
         });
       }
     }
     return undefined;
+  }
+  static buttonShadow(palette: Palette, compact: boolean = false, onPanel: boolean = false): ShadowOptions {
+    const dark = Materials.mode(palette) === ThemeColorMode.DARK;
+    // 贴近按钮的轻投影在20vp绘制余量内自然淡出，不借助宿主裁切缩小阴影。
+    // fill:false 保留材质内部通透；投影放在真实Button上，跟随原生位移和形变。
+    // 白卡仅加强紧贴轮廓的接触投影；半径/偏移保持紧凑档，不改变材质内部或高光。
+    return { radius: compact ? 4 : 8, offsetX: 0, offsetY: compact ? 1 : 2,
+      color: dark ? (compact ? '#24000000' : '#38000000') : (compact ? (onPanel ? '#18000000' : '#08000000') : '#10000000'),
+      fill: false };
   }
   static input(palette: Palette): ResourceColor {
     // 输入区使用更实的内凹底色，与外层通透材质形成清晰对比。
@@ -180,6 +190,18 @@ export class Materials {
     options.blurStyle = BlurStyle.NONE;
     return options;
   }
+  static toast(options: promptAction.ShowToastOptions): promptAction.ShowToastOptions {
+    if (deviceInfo.apiAvailable('26.0.0')) {
+      if (Materials.supported()) {
+        options.systemMaterial = new uiMaterial.ImmersiveMaterial({
+          style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
+          materialColor: Materials.adaptiveTint(Color.Transparent),
+          interactive: false, lightEffect: {}, applyShadow: true
+        });
+      }
+    }
+    return options;
+  }
   static confirmation(palette: Palette, options: promptAction.ShowDialogOptions): promptAction.ShowDialogOptions {
     if (deviceInfo.apiAvailable('26.0.0')) {
       if (Materials.supported()) {
@@ -255,15 +277,17 @@ export class PlanerControlModifier implements AttributeModifier<ButtonAttribute>
   private danger: boolean;
   private active: boolean;
   private outline: BorderStyle | undefined;
+  private compactShadow: boolean;
+  private onPanel: boolean;
   constructor(palette: Palette, selected: boolean = false, danger: boolean = false, active: boolean = true,
-    outline: BorderStyle | undefined = undefined) {
+    outline: BorderStyle | undefined = undefined, compactShadow: boolean = false, onPanel: boolean = false) {
     this.palette = palette; this.selected = selected; this.danger = danger; this.active = active;
-    this.outline = outline;
+    this.outline = outline; this.compactShadow = compactShadow; this.onPanel = onPanel;
   }
   applyNormalAttribute(instance: ButtonAttribute): void {
     if (!this.active) {
       if (deviceInfo.apiAvailable('26.0.0')) instance.systemMaterial(uiMaterial.Material.empty);
-      instance.backgroundColor(Color.Transparent);
+      instance.backgroundColor(Color.Transparent).shadow({ radius: 0, color: Color.Transparent });
       return;
     }
     if (deviceInfo.apiAvailable('26.0.0')) {
@@ -271,6 +295,7 @@ export class PlanerControlModifier implements AttributeModifier<ButtonAttribute>
         const color = this.danger ? this.palette.danger : (this.selected ? this.palette.accent : this.palette.panel);
         // 普通按钮不再叠白色赋色，超薄原生材质直接采样后方内容；强调态仅轻染主题色。
         const alpha = this.outline === undefined ? '#18' : '#2A';
+        // 白卡上的小按钮也与普通添加按钮共用透明材质；不以灰色赋色衬托高光。
         const tint = Materials.adaptiveTint(this.selected || this.danger ? alpha + color.substring(1) : '#00000000');
         // 低档的 undefined 和高档的透明色使用不同缓存键，避免复用透明背板。
         const key = tint === undefined ? 'system-default' : String(tint);
@@ -278,19 +303,21 @@ export class PlanerControlModifier implements AttributeModifier<ButtonAttribute>
         if (material === undefined) {
           material = new uiMaterial.ImmersiveMaterial({
             style: uiMaterial.ImmersiveStyle.ULTRA_THIN, materialColor: tint,
-            interactive: true, lightEffect: {}, applyShadow: true
+            interactive: true, lightEffect: {}, applyShadow: false
           });
           controlMaterials.set(key, material);
         }
         // 标签仅使用系统材质的一套高光轮廓，不在容器外再描边。
         if (this.outline !== undefined) instance.border({ width: 0, radius: 12 });
         instance.backgroundColor(Color.Transparent);
+        instance.shadow(Materials.buttonShadow(this.palette, this.compactShadow, this.onPanel && !this.selected && !this.danger));
         instance.systemMaterial(material);
         return;
       }
     }
     if (deviceInfo.apiAvailable('26.0.0')) instance.systemMaterial(uiMaterial.Material.empty);
-    instance.backgroundColor(Materials.inset(this.palette, this.selected, this.danger));
+    instance.backgroundColor(Materials.inset(this.palette, this.selected, this.danger))
+      .shadow({ radius: 0, color: Color.Transparent });
     // 不支持沉浸材质时，轮廓画在真实按钮上，与按钮尺寸和圆角完全一致。
     if (this.outline !== undefined) {
       instance.border({ width: 1, radius: 12, style: this.outline,

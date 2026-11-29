@@ -137,7 +137,11 @@ const compiled = ts.transpileModule(`class Page { ${methods} }; exports.Page=Pag
 const frames = [];
 vm.runInNewContext(compiled, { exports: pageExports, closeTutorial,
   TutorialEntranceFrame: class { constructor(callback) { this.callback = callback; } } });
+const motionContext = { exports: {} };
+const motionSource = readFileSync(path.join(project, 'entry/src/main/ets/theme/ScrollHeaderMotion.ets'), 'utf8').replace(/@Observed\s*/, '');
+vm.runInNewContext(ts.transpileModule(motionSource, { compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS } }).outputText, motionContext);
 const page = new pageExports.Page();
+page.homeTitleMotion = new motionContext.exports.ScrollHeaderMotion();
 page.tutorialLoading = false; page.tutorialShown = false; page.tutorialProgress = new TutorialProgress();
 page.getUIContext = () => ({ postFrameCallback: frame => { frames.push(frame.callback); } });
 page.tutorialEntranceRevision = 0; page.tutorialDisposed = false;

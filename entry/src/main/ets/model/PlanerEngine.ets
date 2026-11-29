@@ -373,6 +373,17 @@ function restore(data: AppData, action: AppAction): void {
   }
 }
 
+export function placeReceivedTask(data: AppData, task: Task, section: string): void {
+  const today = realDateOf(data);
+  if (task.completed && ((task.completedDate && task.completedDate < today && section === 'today') ||
+    (section === 'future' && (!data.settings.retainCompletedFutureUntilDue || (!!task.dueDate && task.dueDate < today))))) {
+    archiveFuture(data, task, task.completedDate || today, task.completedAt || new Date().toISOString());
+  } else if (task.dueDate ? task.dueDate > data.currentDate ||
+    (section === 'future' && task.completed && data.settings.retainCompletedFutureUntilDue) : section === 'future') {
+    insertFuture(data, task);
+  } else { data.todayTasks.push(task); }
+}
+
 export function reduce(state: AppData, action: AppAction): AppData {
   if (action.type === 'LOAD' && action.data) return normalizeData(action.data);
   if (action.type === 'DELETE_GROUP' && action.group === null) return state;
@@ -385,6 +396,11 @@ export function reduce(state: AppData, action: AppAction): AppData {
     applyCheckInAction(data, action); syncCheckInCompletion(data); return settle(data);
   }
   switch (action.type) {
+    case 'IMPORT_TASK': {
+      if (!action.importedTask) break;
+      placeReceivedTask(data, Task.copy(action.importedTask), action.section);
+      break;
+    }
     case 'ADD_TASK': addTask(data, action); break;
     case 'EDIT_TASK': editTask(data, action); break;
     case 'DELETE_TASK':

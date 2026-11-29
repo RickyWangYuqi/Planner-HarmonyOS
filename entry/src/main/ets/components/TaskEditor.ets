@@ -1,3 +1,4 @@
+import { SheetScrollFrame } from './SheetScrollFrame';
 import { ResponsiveLayout } from '../theme/ResponsiveLayout';
 import { window } from '@kit.ArkUI';
 import { AppAction, AppData, Task } from '../model/PlanerModel';
@@ -206,6 +207,14 @@ export struct TaskEditor {
     if (this.focusedInput === id) this.focusedInput = '';
   }
 
+  private sheetVisibleTop(viewportId: string, fallback: number): number {
+    const uiContext = this.getUIContext();
+    const header = uiContext.getFrameNodeById(viewportId + '-header');
+    if (!header) return fallback;
+    return Math.max(fallback, header.getPositionToWindowWithTransform().y +
+      uiContext.px2vp(header.getMeasuredSize().height) + 8);
+  }
+
   private ensureFocusedInputVisible(): void {
     if (!this.editorActive || !this.focusedInput) return;
     const uiContext = this.getUIContext();
@@ -215,7 +224,7 @@ export struct TaskEditor {
     // 窗口位置使用 vp，测量尺寸使用 px；统一单位后只滚动编辑器内部。
     const inputTop = input.getPositionToWindowWithTransform().y;
     const inputBottom = inputTop + uiContext.px2vp(input.getMeasuredSize().height);
-    const visibleTop = viewport.getPositionToWindowWithTransform().y + 8;
+    const visibleTop = this.sheetVisibleTop('task-editor-scroll', viewport.getPositionToWindowWithTransform().y + 8);
     const visibleBottom = viewport.getPositionToWindowWithTransform().y + uiContext.px2vp(viewport.getMeasuredSize().height) - 8;
     if (inputBottom > visibleBottom) {
       this.scroller.scrollBy(0, inputBottom - visibleBottom);
@@ -335,7 +344,8 @@ export struct TaskEditor {
       this.dueDateScrollPending = false;
       return;
     }
-    const distance = target.getPositionToWindowWithTransform().y - viewport.getPositionToWindowWithTransform().y - 12;
+    const visibleTop = this.sheetVisibleTop('task-editor-scroll', viewport.getPositionToWindowWithTransform().y + 8);
+    const distance = target.getPositionToWindowWithTransform().y - visibleTop - 4;
     this.dueDateScrollPending = false;
     this.dueDateScrollAnimating = true;
     this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, offset.yOffset + distance),
@@ -544,7 +554,7 @@ export struct TaskEditor {
     Button({ type: ButtonType.Normal, stateEffect: false }) {
       PlanerIcon({ icon: 'close', color: this.palette.danger, iconSize: 14 })
     }.width(24).height(24).padding(0).borderRadius(8)
-      .attributeModifier(new PlanerControlModifier(this.palette, false, true))
+      .attributeModifier(new PlanerControlModifier(this.palette, false, true, true, undefined, true))
       .responseRegion({ x: -10, y: -10, width: 44, height: 44 })
       .id('icon-close-删除分组' + group).accessibilityText('删除分组' + group)
       .scale({ x: this.buttonScale('delete-group:' + group), y: this.buttonScale('delete-group:' + group) })
@@ -626,7 +636,7 @@ export struct TaskEditor {
         .rotate({ angle: this.deleteMode === group && group ? this.deleteShakeAngle : 0 })
         .margin({ top: 8, right: 8 })
       if (this.deleteMode === group && group) {
-        MaterialButtonScope({ palette: this.palette, controlHeight: 24, radius: 8, content: () => { this.groupDeleteButton(group); } }).width(24).height(24)
+        MaterialButtonScope({ palette: this.palette, controlHeight: 24, radius: 8, touchExpansion: 10, content: () => { this.groupDeleteButton(group); } }).width(24).height(24)
           .position({ top: 0, right: 0 }).transition(Motion.reveal())
       }
     }.margin({ right: 6, bottom: 6 }).clip(false)
@@ -842,8 +852,7 @@ export struct TaskEditor {
     }.width('100%').padding(14)
   }
 
-  build() {
-    Column({ space: 0 }) {
+  @Builder private sheetMainHeader() {
       Row({ space: 8 }) {
         Column({ space: 4 }) {
           Text(this.title()).fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette.text)
@@ -853,7 +862,9 @@ export struct TaskEditor {
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         IconButton({ icon: 'close', palette: this.palette, label: '取消编辑', onTap: () => { this.deleteMode = ''; this.cancelDueDateScroll(); this.onClose(); } })
       }.width('100%').padding({ left: 20, right: 12, top: 12, bottom: 12 })
-      Divider().color(this.palette.border)
+  }
+
+  @Builder private sheetMainScroll(topInset: () => number) {
       Scroll(this.scroller) {
         Column({ space: 16 }) {
           if (ResponsiveLayout.editorColumns(this.editorWidth)) {
@@ -888,12 +899,18 @@ export struct TaskEditor {
             this.dangerSection()
           }
           }
-        }.width('100%').padding({ left: 20, right: 20, top: 16, bottom: 24 })
+        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 16, bottom: 24 })
           .alignItems(HorizontalAlign.Start)
       }.id('task-editor-scroll').layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)
         .onAreaChange(() => this.editorViewportChanged())
         .onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      SheetScrollFrame({ palette: this.palette, viewportId: 'task-editor-scroll',
+        header: () => { this.sheetMainHeader(); }, content: (topInset: () => number) => { this.sheetMainScroll(topInset); } }).width('100%').layoutWeight(1)
       Divider().color(this.palette.border)
       Row({ space: 12 }) {
         MaterialButtonScope({ palette: this.palette, controlHeight: 46, content: () => { this.taskCancelButton(); } }).layoutWeight(1).height(46)

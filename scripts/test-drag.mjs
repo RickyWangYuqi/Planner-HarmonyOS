@@ -1185,6 +1185,17 @@ function hintProbe(today = ['a', 'b'], future = ['f']) {
   assert(!probe.moreTasksBelow('future'), '滚动后未来末卡完整到达浮栏上方时提示消失');
 }
 
+{
+  const probe = hintProbe();
+  probe.frame('list-today', 0, 300); probe.todayTop = 0; probe.homeOverlayBottom = 100;
+  const bounds = probe.dragBounds('today');
+  assert(bounds.top === 100 && bounds.height === 200, '下穿标题区域只绘制内容，不计入拖拽可操作视口');
+  assert(!probe.insideDragList('today', 30, 70) && probe.insideDragList('today', 30, 150), '标题后方卡片不可命中，标题以下仍可拖动');
+  probe.itemRect('today', 1, 240, 50);
+  assert(!probe.moreTasksBelow('today'), '末卡位置按原始List坐标判断，不叠加标题高度');
+  probe.itemRect('today', 1, 270, 50);
+  assert(probe.moreTasksBelow('today'), '下穿布局仍正确判断底部半卡下溢');
+}
 console.log('25) 离屏零矩形、可见索引与未知布局回退');
 {
   const probe = hintProbe(['a', 'b', 'c'], ['f', 'g', 'h']);

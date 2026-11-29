@@ -1,5 +1,7 @@
 # HarmonyOS7 Navigation 底部工具栏变悬浮胶囊？沉浸光感三件套：隐藏 + 浮层 + systemMaterial 原创 精华
 
+> 项目适用说明（2026-11-08 核对）：下文是外部参考文章，不是本项目实现。项目实际使用原生 `Tabs`，由 `PlanerTabsModifier.applyNormalAttribute()` 调用 `barFloatingStyle` 配置，入口见 [Index.ets](entry/src/main/ets/pages/Index.ets) / [Appearance.ets](entry/src/main/ets/theme/Appearance.ets)，并非隐藏 Navigation 工具栏后手绘悬浮栏。文中 `interactive / lightEffect / colorInvert`“三件套必需”的说法不是本项目约束：实际 toolbar 不传 colorInvert，面板 / 分区可使用 interactive=false。兼容逻辑以项目直接 API 版本判断、能力查询及档位处理为准，不照搬缓存布尔值后的三元调用；具体见 [退化指南](沉浸光感退化排查与开发避坑指南.md)。正文代码含网页行号残留，属于参考片段，不能直接当作可编译项目代码。
+
 ## 前言
 
 这篇要解决的是社区里的一个真实问题：Navigation 组件导航底部的工具栏，怎么从传统的贴底色块变成悬浮胶囊形态，同时加上沉浸光感效果（毛玻璃模糊、按压流光），还不会影响用户操作。帖子地址：https://developer.huawei.com/consumer/cn/forum/topic/0208223292271602805?fid=0109140870620153026。

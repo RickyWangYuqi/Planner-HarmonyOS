@@ -1,0 +1,318 @@
+#
+# There is insufficient memory for the Java Runtime Environment to continue.
+# Native memory allocation (mmap) failed to map 532676608 bytes. Error detail: G1 virtual space
+# Possible reasons:
+#   The system is out of physical RAM or swap space
+#   This process is running with CompressedOops enabled, and the Java Heap may be blocking the growth of the native heap
+# Possible solutions:
+#   Reduce memory load on the system
+#   Increase physical memory or swap space
+#   Check if swap backing store is full
+#   Decrease Java heap size (-Xmx/-Xms)
+#   Decrease number of Java threads
+#   Decrease Java thread stack sizes (-Xss)
+#   Set larger code cache with -XX:ReservedCodeCacheSize=
+#   JVM is running with Zero Based Compressed Oops mode in which the Java heap is
+#     placed in the first 32GB address space. The Java Heap base address is the
+#     maximum limit for the native heap growth. Please use -XX:HeapBaseMinAddress
+#     to set the Java Heap base and to place the Java Heap above 32GB virtual address.
+# This output file may be truncated or incomplete.
+#
+#  Out of Memory Error (os_windows.cpp:3766), pid=71284, tid=66972
+#
+# JRE version:  (25.0.2+1) (build )
+# Java VM: OpenJDK 64-Bit Server VM (25.0.2+1-b329.117, mixed mode, sharing, tiered, compressed oops, compressed class ptrs, g1 gc, windows-amd64)
+# No core dump will be written. Minidumps are not enabled by default on client versions of Windows
+#
+
+---------------  S U M M A R Y ------------
+
+Command Line: -Dfile.encoding=GBK D:\Software\DevEco Studio\sdk\default\openharmony\toolchains\lib\app_packing_tool.jar --mode hap --force true --lib-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\stripped_native_libs\default --json-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\package\default\module.json --resources-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\res\default\resources --index-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\res\default\resources.index --pack-info-path D:\2.Programming\PlanerHarmony\entry\build\default\outputs\default\pack.info --out-path D:\2.Programming\PlanerHarmony\entry\build\default\outputs\default\entry-default-unsigned.hap --ets-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\loader_out\default\ets --pkg-context-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\loader\default\pkgContextInfo.json
+
+Host: Intel(R) Core(TM) i7-14650HX, 24 cores, 31G,  Windows 11 , 64 bit Build 26100 (10.0.26100.9711)
+Time: Tue Nov 10 02:53:15 2026 elapsed time: 0.035033 seconds (0d 0h 0m 0s)
+
+---------------  T H R E A D  ---------------
+
+Current thread (0x0000018c94c07760):  JavaThread "Unknown thread" [_thread_in_vm, id=66972, stack(0x000000687be00000,0x000000687bf00000) (1024K)]
+
+Stack: [0x000000687be00000,0x000000687bf00000]
+Native frames: (J=compiled Java code, j=interpreted, Vv=VM code, C=native code)
+V  [jvm.dll+0x7c0cc9]  (no source info available)
+V  [jvm.dll+0x78a49d]  (no source info available)
+V  [jvm.dll+0xa0e693]  (no source info available)
+V  [jvm.dll+0xa10e8c]  (no source info available)
+V  [jvm.dll+0xa11583]  (no source info available)
+V  [jvm.dll+0x307b46]  (no source info available)
+V  [jvm.dll+0x7bced5]  (no source info available)
+V  [jvm.dll+0x7afe97]  (no source info available)
+V  [jvm.dll+0x40159e]  (no source info available)
+V  [jvm.dll+0x4093bb]  (no source info available)
+V  [jvm.dll+0x3f5bf9]  (no source info available)
+V  [jvm.dll+0x3f5eab]  (no source info available)
+V  [jvm.dll+0x3cc053]  (no source info available)
+V  [jvm.dll+0x3cccbe]  (no source info available)
+V  [jvm.dll+0x9d4a07]  (no source info available)
+V  [jvm.dll+0x466ce2]  (no source info available)
+V  [jvm.dll+0x9b8139]  (no source info available)
+V  [jvm.dll+0x508a01]  (no source info available)
+V  [jvm.dll+0x50a371]  (no source info available)
+C  [jli.dll+0x541a]  (no source info available)
+C  [ucrtbase.dll+0x2cd30]  (no source info available)
+C  [KERNEL32.DLL+0x2dda7]  (no source info available)
+C  [ntdll.dll+0x7ee4c]  (no source info available)
+
+Lock stack of current Java thread (top to bottom):
+
+
+---------------  P R O C E S S  ---------------
+
+Threads class SMR info:
+_java_thread_list=0x00007ff944c09108, length=0, elements={
+}
+
+Java Threads: ( => current thread )
+Total: 0
+
+Other Threads:
+  0x0000018c970028b0 WorkerThread "GC Thread#0"                     [id=72760, stack(0x000000687bf00000,0x000000687c000000) (1024K)]
+  0x0000018cb485feb0 ConcurrentGCThread "G1 Main Marker"            [id=73484, stack(0x000000687c000000,0x000000687c100000) (1024K)]
+  0x0000018cb4860a50 WorkerThread "G1 Conc#0"                       [id=79400, stack(0x000000687c100000,0x000000687c200000) (1024K)]
+
+[error occurred during error reporting (printing all threads), id 0xc0000005, EXCEPTION_ACCESS_VIOLATION (0xc0000005) at pc=0x00007ff944220caa]
+VM state: not at safepoint (not fully initialized)
+
+VM Mutex/Monitor currently owned by a thread:  ([mutex/lock_event])
+[0x00007ff944c91d10] Heap_lock - owner thread: 0x0000018c94c07760
+
+Heap address: 0x0000000604000000, size: 8128 MB, Compressed Oops mode: Zero based, Oop shift amount: 3
+
+CDS archive(s) mapped at: [0x0000000000000000-0x0000000000000000-0x0000000000000000), size 0, SharedBaseAddress: 0x0000000800000000, ArchiveRelocationMode: 1.
+UseCompressedClassPointers 1, UseCompactObjectHeaders 0
+Narrow klass pointer bits 32, Max shift 3
+Narrow klass base: 0xffffffffffffffff, Narrow klass shift: -1
+Encoding Range: [0xffffffffffffffff - 0x000000007fffffff), (2147483648 bytes)
+Klass Range:    [0x0000000000000000 - 0x0000000000000000), (0 bytes)
+Klass ID Range:  [4294967295 - 0) (1)
+No protection zone.
+
+GC Precious Log:
+ CardTable entry size: 512
+ Card Set container configuration: InlinePtr #cards 4 size 8 Array Of Cards #cards 32 size 80 Howl #buckets 8 coarsen threshold 7372 Howl Bitmap #cards 1024 size 144 coarsen threshold 921 Card regions per heap region 1 cards per card region 8192
+
+Heap:
+ garbage-first heap   total reserved 8323072K, committed 0K, used 0K [0x0000000604000000, 0x0000000800000000)
+  region size 4096K, 0 young (0K), 0 survivors (0K)
+
+Heap Regions: E=young(eden), S=young(survivor), O=old, HS=humongous(starts), HC=humongous(continues), CS=collection set, F=free, TAMS=top-at-mark-start, PB=parsable bottom
+
+Card table byte_map: [0x0000018cab860000,0x0000018cac840000] _byte_map_base: 0x0000018ca8840000
+
+Marking Bits: (CMBitMap*) 0x0000018c97003040
+ Bits: [0x0000018cac840000, 0x0000018cb4740000)
+
+GC Heap Usage History (0 events):
+No events
+
+Metaspace Usage History (0 events):
+No events
+
+Dll operation events (1 events):
+Event: 0.008 Loaded shared library D:\Software\DevEco Studio\jbr\bin\java.dll
+
+Deoptimization events (0 events):
+No events
+
+Classes loaded (0 events):
+No events
+
+Classes unloaded (0 events):
+No events
+
+Classes redefined (0 events):
+No events
+
+Internal exceptions (0 events):
+No events
+
+VM Operations (0 events):
+No events
+
+Memory protections (0 events):
+No events
+
+Nmethod flushes (0 events):
+No events
+
+Events (0 events):
+No events
+
+
+Dynamic libraries:
+0x00007ff76ade0000 - 0x00007ff76adea000 	D:\Software\DevEco Studio\jbr\bin\java.exe
+0x00007ffa36760000 - 0x00007ffa369c8000 	C:\WINDOWS\SYSTEM32\ntdll.dll
+0x00007ffa347e0000 - 0x00007ffa348ab000 	C:\WINDOWS\System32\KERNEL32.DLL
+0x00007ffa33f70000 - 0x00007ffa34371000 	C:\WINDOWS\System32\KERNELBASE.dll
+0x00007ffa33e10000 - 0x00007ffa33f5c000 	C:\WINDOWS\System32\ucrtbase.dll
+0x00007ff9d59a0000 - 0x00007ff9d59b7000 	D:\Software\DevEco Studio\jbr\bin\jli.dll
+0x00007ff9e52d0000 - 0x00007ff9e52ee000 	D:\Software\DevEco Studio\jbr\bin\VCRUNTIME140.dll
+0x00007ffa34480000 - 0x00007ffa34657000 	C:\WINDOWS\System32\USER32.dll
+0x00007ffa329f0000 - 0x00007ffa32c81000 	C:\WINDOWS\WinSxS\amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.26100.9711_none_3e07b8b0e334e825\COMCTL32.dll
+0x00007ffa34440000 - 0x00007ffa34467000 	C:\WINDOWS\System32\win32u.dll
+0x00007ffa363d0000 - 0x00007ffa36479000 	C:\WINDOWS\System32\msvcrt.dll
+0x00007ffa365f0000 - 0x00007ffa3661b000 	C:\WINDOWS\System32\GDI32.dll
+0x00007ffa33c50000 - 0x00007ffa33d7a000 	C:\WINDOWS\System32\gdi32full.dll
+0x00007ffa33ba0000 - 0x00007ffa33c43000 	C:\WINDOWS\System32\msvcp_win.dll
+0x00007ffa354a0000 - 0x00007ffa354d1000 	C:\WINDOWS\System32\IMM32.DLL
+0x00007ff9edee0000 - 0x00007ff9edeec000 	D:\Software\DevEco Studio\jbr\bin\vcruntime140_1.dll
+0x00007ff9ce5b0000 - 0x00007ff9ce639000 	D:\Software\DevEco Studio\jbr\bin\msvcp140.dll
+0x00007ff943e40000 - 0x00007ff944d92000 	D:\Software\DevEco Studio\jbr\bin\server\jvm.dll
+0x00007ffa35200000 - 0x00007ffa352bc000 	C:\WINDOWS\System32\ADVAPI32.dll
+0x00007ffa353f0000 - 0x00007ffa35498000 	C:\WINDOWS\System32\sechost.dll
+0x00007ffa352d0000 - 0x00007ffa353e8000 	C:\WINDOWS\System32\RPCRT4.dll
+0x00007ffa357c0000 - 0x00007ffa35841000 	C:\WINDOWS\System32\WS2_32.dll
+0x00007ffa337a0000 - 0x00007ffa337fe000 	C:\WINDOWS\SYSTEM32\POWRPROF.dll
+0x00007ffa30200000 - 0x00007ffa3020b000 	C:\WINDOWS\SYSTEM32\VERSION.dll
+0x00007ffa200c0000 - 0x00007ffa200f7000 	C:\WINDOWS\SYSTEM32\WINMM.dll
+0x00007ffa33780000 - 0x00007ffa33795000 	C:\WINDOWS\SYSTEM32\UMPDC.dll
+0x00007ffa31c00000 - 0x00007ffa31c1b000 	C:\WINDOWS\SYSTEM32\kernel.appcore.dll
+0x00007ff9e6d10000 - 0x00007ff9e6d1a000 	D:\Software\DevEco Studio\jbr\bin\jimage.dll
+0x00007ffa330c0000 - 0x00007ffa3330c000 	C:\WINDOWS\SYSTEM32\DBGHELP.DLL
+0x00007ffa34910000 - 0x00007ffa34c9b000 	C:\WINDOWS\System32\combase.dll
+0x00007ffa36280000 - 0x00007ffa36359000 	C:\WINDOWS\System32\OLEAUT32.dll
+0x00007ffa32fb0000 - 0x00007ffa32feb000 	C:\WINDOWS\SYSTEM32\dbgcore.DLL
+0x00007ffa34380000 - 0x00007ffa3442c000 	C:\WINDOWS\System32\bcryptPrimitives.dll
+0x00007ff9e2fd0000 - 0x00007ff9e2fef000 	D:\Software\DevEco Studio\jbr\bin\java.dll
+0x00007ffa35930000 - 0x00007ffa35aca000 	C:\WINDOWS\System32\ole32.dll
+0x00007ffa35ad0000 - 0x00007ffa3626c000 	C:\WINDOWS\System32\SHELL32.dll
+
+JVMTI agents: none
+
+dbghelp: loaded successfully - version: 4.0.5 - missing functions: none
+symbol engine: initialized successfully - sym options: 0x614 - pdb path: .;D:\Software\DevEco Studio\jbr\bin;C:\WINDOWS\SYSTEM32;C:\WINDOWS\WinSxS\amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.26100.9711_none_3e07b8b0e334e825;D:\Software\DevEco Studio\jbr\bin\server
+
+VM Arguments:
+jvm_args: -Dfile.encoding=GBK 
+java_command: D:\Software\DevEco Studio\sdk\default\openharmony\toolchains\lib\app_packing_tool.jar --mode hap --force true --lib-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\stripped_native_libs\default --json-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\package\default\module.json --resources-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\res\default\resources --index-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\res\default\resources.index --pack-info-path D:\2.Programming\PlanerHarmony\entry\build\default\outputs\default\pack.info --out-path D:\2.Programming\PlanerHarmony\entry\build\default\outputs\default\entry-default-unsigned.hap --ets-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\loader_out\default\ets --pkg-context-path D:\2.Programming\PlanerHarmony\entry\build\default\intermediates\loader\default\pkgContextInfo.json
+java_class_path (initial): D:\Software\DevEco Studio\sdk\default\openharmony\toolchains\lib\app_packing_tool.jar
+Launcher Type: SUN_STANDARD
+
+[Global flags]
+     intx CICompilerCount                          = 12                                        {product} {ergonomic}
+     uint ConcGCThreads                            = 5                                         {product} {ergonomic}
+     uint G1ConcRefinementThreads                  = 18                                        {product} {ergonomic}
+   size_t G1HeapRegionSize                         = 4194304                                   {product} {ergonomic}
+   size_t InitialHeapSize                          = 532676608                                 {product} {ergonomic}
+   size_t MarkStackSize                            = 4194304                                   {product} {ergonomic}
+   size_t MarkStackSizeMax                         = 536870912                                 {product} {ergonomic}
+   size_t MaxHeapSize                              = 8522825728                                {product} {ergonomic}
+   size_t MinHeapDeltaBytes                        = 4194304                                   {product} {ergonomic}
+   size_t MinHeapSize                              = 8388608                                   {product} {ergonomic}
+    uintx NonNMethodCodeHeapSize                   = 7602176                                {pd product} {ergonomic}
+    uintx NonProfiledCodeHeapSize                  = 122093568                              {pd product} {ergonomic}
+    uintx ProfiledCodeHeapSize                     = 121962496                              {pd product} {ergonomic}
+    uintx ReservedCodeCacheSize                    = 251658240                              {pd product} {ergonomic}
+     bool SegmentedCodeCache                       = true                                      {product} {ergonomic}
+   size_t SoftMaxHeapSize                          = 8522825728                             {manageable} {ergonomic}
+     bool UseCompressedOops                        = true                           {product lp64_product} {ergonomic}
+     bool UseG1GC                                  = true                                      {product} {ergonomic}
+     bool UseLargePagesIndividualAllocation        = false                                  {pd product} {ergonomic}
+
+Logging:
+Log output configuration:
+ #0: stdout all=warning uptime,level,tags foldmultilines=false
+ #1: stderr all=off uptime,level,tags foldmultilines=false
+
+Release file:
+<release file has not been read>
+Environment Variables:
+JAVA_HOME=D:\Software\jdk-17.0.2
+PATH=D:\Software\DevEco Studio\jbr\bin;C:\Python313\Scripts\;C:\Python313\;C:\WINDOWS\system32;C:\WINDOWS;C:\WINDOWS\System32\Wbem;C:\WINDOWS\System32\WindowsPowerShell\v1.0\;C:\WINDOWS\System32\OpenSSH\;C:\Program Files\dotnet\;C:\Program Files (x86)\NVIDIA Corporation\PhysX\Common;C:\Program Files\NVIDIA Corporation\NVIDIA app\NvDLISR;D:\Esoftware\Mysql\bin;C:\Program Files\Microsoft SQL Server\150\Tools\Binn\;C:\ProgramData\chocolatey\bin;D:\软件\微信web开发者工具\dll;D:\Software\mingw64\bin;C:\Program Files\Graphviz\bin;C:\Program Files\Microsoft SQL Server\Client SDK\ODBC\170\Tools\Binn\;D:\Windows Kits\10\Windows Performance Toolkit\;D:\Software\Tesseract;D:\Software\Apollo;D:\Software\Apollo\tools;D:\Software\jdk-17.0.2\bin;D:\Software\Anaconda;D:\Software\Anaconda\Scripts;D:\Software\Anaconda\Library\bin;D:\Software\Git\cmd;C:\Users\35101\.cargo\bin;D:\Esoftware\Python\Scripts\;D:\Esoftware\Python\;C:\Users\35101\AppData\Local\Microsoft\WindowsApps;D:\Software\Microsoft VS Code\bin;D:\Software\NodeJS\node_global;D:\Software\PyCharm\PyCharm Community Edition 2025.2.6\bin;D:\Software\zenmap;D:\Software\NodeJS;D:\Software\DevEco Studio\bin
+USERNAME=35101
+OS=Windows_NT
+PROCESSOR_IDENTIFIER=Intel64 Family 6 Model 183 Stepping 1, GenuineIntel
+TMP=C:\Users\35101\AppData\Local\Temp
+TEMP=C:\Users\35101\AppData\Local\Temp
+
+
+
+
+Compilation memory statistics disabled.
+
+Periodic native trim disabled
+
+JNI global refs:
+JNI global refs: 0, weak refs: 0
+
+JNI global refs memory usage: 0, weak refs: 0
+
+Process memory usage:
+Resident Set Size: 16184K (0% of 33276456K total physical memory with 11051312K free physical memory)
+
+OOME stack traces (most recent first):
+Classloader memory used:
+
+---------------  S Y S T E M  ---------------
+
+OS:
+ Windows 11 , 64 bit Build 26100 (10.0.26100.9711)
+OS uptime: 2 days 2:47 hours
+
+CPU: total 24 (initial active 24) (12 cores per cpu, 2 threads per core) family 6 model 183 stepping 1 microcode 0x120, cx8, cmov, fxsr, ht, mmx, 3dnowpref, sse, sse2, sse3, ssse3, sse4.1, sse4.2, popcnt, lzcnt, tsc, tscinvbit, avx, avx2, aes, erms, clmul, bmi1, bmi2, adx, sha, fma, vzeroupper, clflush, clflushopt, clwb, serialize, rdtscp, rdpid, fsrm, gfni, f16c, pku, cet_ibt, cet_ss
+Processor Information for processor 0
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 1
+  Max Mhz: 2200, Current Mhz: 1466, Mhz Limit: 2200
+Processor Information for processor 2
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 3
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 4
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 5
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 6
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 7
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 8
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 9
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 10
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 11
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 12
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 13
+  Max Mhz: 2200, Current Mhz: 1466, Mhz Limit: 2200
+Processor Information for processor 14
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 15
+  Max Mhz: 2200, Current Mhz: 2200, Mhz Limit: 2200
+Processor Information for processor 16
+  Max Mhz: 2200, Current Mhz: 1500, Mhz Limit: 1584
+Processor Information for processor 17
+  Max Mhz: 2200, Current Mhz: 1500, Mhz Limit: 1584
+Processor Information for processor 18
+  Max Mhz: 2200, Current Mhz: 1600, Mhz Limit: 1584
+Processor Information for processor 19
+  Max Mhz: 2200, Current Mhz: 1500, Mhz Limit: 1584
+Processor Information for processor 20
+  Max Mhz: 2200, Current Mhz: 1600, Mhz Limit: 1584
+Processor Information for processor 21
+  Max Mhz: 2200, Current Mhz: 1600, Mhz Limit: 1584
+Processor Information for processor 22
+  Max Mhz: 2200, Current Mhz: 1600, Mhz Limit: 1584
+Processor Information for processor 23
+  Max Mhz: 2200, Current Mhz: 1500, Mhz Limit: 1584
+
+Memory: 4k page, system-wide physical 32496M (10792M free)
+TotalPageFile size 40688M (AvailPageFile size 307M)
+current process WorkingSet (physical memory assigned to process): 15M, peak: 15M
+current process commit charge ("private bytes"): 82M, peak: 590M
+
+vm_info: OpenJDK 64-Bit Server VM (25.0.2+1-b329.117) for windows-amd64 JRE (25.0.2+1-b329.117), built on 2026-04-20 with MS VC++ 17.14 (VS2022)
+
+END.

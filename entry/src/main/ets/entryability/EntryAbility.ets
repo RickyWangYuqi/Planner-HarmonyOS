@@ -3,6 +3,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { display, window } from '@kit.ArkUI';
 import { FormSync } from '../services/FormSync';
 
+import { TransferInbox } from '../services/TransferInbox';
+
 const DOMAIN = 0x0000;
 const TAG = '序笺';
 
@@ -22,6 +24,7 @@ export default class EntryAbility extends UIAbility {
   };
 
   onCreate(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    TransferInbox.accept(_want.uri);
     FormSync.rememberLaunch(_want);
     // 应用尚未覆盖颜色模式时初始化；之后只从真实系统环境回调更新。
     this.updateSystemColorMode(this.context.config.colorMode);
@@ -35,6 +38,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    TransferInbox.accept(want.uri);
     FormSync.rememberLaunch(want);
   }
 

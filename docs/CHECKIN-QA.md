@@ -1,5 +1,7 @@
 # 打卡功能实现与手机验收记录
 
+> 历史验收范围：文中“本轮 / 当前 / 最终”、测试数量、截图与 HAP 哈希均指所注明的验收轮次；同名构建路径可能已被后续覆盖，不能据此证明当前 HEAD。现行说明见 [README](../README.md)。 范围平移、逐期确认、暂停 / 恢复确认和删除后保留档案均属初版；后续见 [名称与永久删除](CHECKIN-NAME-QA.md)、[交互修订](CHECKIN-INTERACTION-QA.md)、[未来周期修订](CHECKIN-FUTURE-QA.md)，现行规则见 README「打卡」。
+
 日期：2026-10-26 至 2026-10-27。工程：PlanerHarmony。验证设备：HUAWEI Mate 80 Pro Max，API 26 Release，1320×2848。
 
 ## 实现范围

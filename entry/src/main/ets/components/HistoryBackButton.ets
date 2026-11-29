@@ -2,6 +2,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { uiMaterial } from '@kit.ArkUI';
 import { Palette } from '../theme/Theme';
 import { Materials, Motion, ButtonFeedback } from '../theme/Appearance';
+import { MaterialButtonScope } from './MaterialButtonScope';
 
 class BackButtonModifier implements AttributeModifier<ButtonAttribute> {
   private palette: Palette;
@@ -11,14 +12,14 @@ class BackButtonModifier implements AttributeModifier<ButtonAttribute> {
   applyNormalAttribute(button: ButtonAttribute): void {
     if (deviceInfo.apiAvailable('26.0.0')) {
       if (Materials.supported()) {
-        button.backgroundColor(Color.Transparent);
+        button.backgroundColor(Color.Transparent).shadow(Materials.buttonShadow(this.palette));
         button.systemMaterial(Materials.button(this.palette));
       } else {
         button.systemMaterial(uiMaterial.Material.empty);
-        button.backgroundColor(Materials.fallback(this.palette));
+        button.backgroundColor(Materials.fallback(this.palette)).shadow({ radius: 0, color: Color.Transparent });
       }
     } else {
-      button.backgroundColor(Materials.fallback(this.palette));
+      button.backgroundColor(Materials.fallback(this.palette)).shadow({ radius: 0, color: Color.Transparent });
     }
   }
 }
@@ -27,7 +28,7 @@ class BackButtonModifier implements AttributeModifier<ButtonAttribute> {
 @Component
 export struct HistoryBackButton {
   @Prop palette: Palette = new Palette();
-  @Prop label: string = '返回设置';
+  @Prop label: string = '返回我的';
   @Prop buttonId: string = 'history-back';
   @State private pressedButton: string = '';
   onBack: () => void = (): void => {};
@@ -36,15 +37,6 @@ export struct HistoryBackButton {
     const next = ButtonFeedback.next(this.pressedButton, this.buttonId, event.type);
     if (next === this.pressedButton) return;
     this.getUIContext().animateTo(Motion.quick(), (): void => { this.pressedButton = next; });
-  }
-
-  private titleOptions(): NavigationTitleOptions {
-    const options: NavigationTitleOptions = {
-      backgroundColor: Color.Transparent,
-      backgroundBlurStyle: BlurStyle.NONE
-    };
-    if (deviceInfo.apiAvailable('26.0.0')) options.systemMaterial = uiMaterial.Material.empty;
-    return options;
   }
 
   @Builder
@@ -63,11 +55,7 @@ export struct HistoryBackButton {
   }
 
   build() {
-    Navigation() {}
-      .title({ builder: () => { this.backContent(); }, height: 44 }, this.titleOptions())
-      .titleMode(NavigationTitleMode.Mini).hideBackButton(true).hideToolBar(true).mode(NavigationMode.Stack)
-      .width(44).height(44).backgroundColor(Color.Transparent).borderRadius(12).clip(true)
-      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-      .accessibilityLevel('no')
+    MaterialButtonScope({ palette: this.palette, controlHeight: 44, radius: 12,
+      content: () => { this.backContent(); } }).width(44).height(44)
   }
 }

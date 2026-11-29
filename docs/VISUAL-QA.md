@@ -1,5 +1,7 @@
 # 界面与动画改造验收
 
+> 历史验收范围：文中“本轮 / 当前 / 最终”、测试数量、截图与 HAP 哈希均指所注明的验收轮次；同名构建路径可能已被后续覆盖，不能据此证明当前 HEAD。现行说明见 [README](../README.md)。
+
 日期：2026-10-15。设备：HUAWEI Mate 80 Pro Max，API 26 Release，1320×2848 竖屏。当前记录针对官方图标、沉浸材质、底部页签、圆角与动效改造；前一轮完整业务验收见 [DEVICE-QA.md](DEVICE-QA.md)。
 
 ## 六项需求与实现
@@ -27,7 +29,7 @@
 | node scripts/test-storage.mjs | 18 项断言通过；内存文件接口模拟，不等同于设备故障注入 |
 | scripts/deveco.ps1 hvigor test -p module=entry -p coverage=false --no-daemon | 本轮重跑 Hypium 5 pass / 0 failure / 0 error |
 
-Hypium 报告：[test_result.txt](../entry/.test/default/intermediates/test/coverage_data/test_result.txt)。
+Hypium 当轮报告输出路径为 `entry/.test/default/intermediates/test/coverage_data/test_result.txt`（2026-11-08 核对时该本地产物已不存在；重新运行 Local Test 才会生成新报告，不能据此重建当轮证据）。
 已签名产物：[entry-default-signed.hap](../entry/build/default/outputs/default/entry-default-signed.hap)。
 
 签名继续使用用户在 DevEco Studio 配置的材料。中途无线调试断开，用户重连后最终构建已重新部署成功。未修改桌面 Planer 源码或重新生成用户签名。

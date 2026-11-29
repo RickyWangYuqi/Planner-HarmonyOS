@@ -3,14 +3,24 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { Palette } from '../theme/Theme';
 import { Materials } from '../theme/Appearance';
 
-// 参照 DeepSeekUsage 的 NativeMaterialButton：真实按钮在原生标题作用域内绘制。
-// Navigation 只占按钮自身尺寸，不创建页面路由，也不重复业务按钮或叠加毛玻璃。
+// 原生 TitleBar 另有内部裁切，单独关闭 Navigation.clip 不足以容纳材质形变。
+// 仅扩大透明绘制宿主；外部占位、真实按钮及触摸区域仍保持调用方给出的尺寸。
+const MATERIAL_DRAW_OVERFLOW: number = 20;
+
 @Component
 export struct MaterialButtonScope {
   @BuilderParam content: () => void;
   @Prop palette: Palette = new Palette();
   @Prop controlHeight: number = 44;
   @Prop radius: number = 12;
+  // 只转交调用方原有的扩展热区；透明绘制余量本身不参与点击。
+  @Prop touchExpansion: number = 0;
+
+  private contentRegion(): Rectangle {
+    return { x: -this.touchExpansion, y: -this.touchExpansion,
+      width: 'calc(100% + ' + (2 * this.touchExpansion) + 'vp)',
+      height: this.controlHeight + 2 * this.touchExpansion };
+  }
 
   private titleOptions(): NavigationTitleOptions {
     const options: NavigationTitleOptions = {
@@ -20,18 +30,35 @@ export struct MaterialButtonScope {
     return options;
   }
 
+  @Builder private titleContent() {
+    Stack({ alignContent: Alignment.Center }) {
+      Row() { this.content() }
+        .width('calc(100% - ' + (2 * MATERIAL_DRAW_OVERFLOW) + 'vp)').height(this.controlHeight)
+        .backgroundColor(Color.Transparent).clip(false).responseRegion(this.contentRegion())
+    }.width('100%').height(this.controlHeight + 2 * MATERIAL_DRAW_OVERFLOW)
+      .backgroundColor(Color.Transparent).clip(false)
+  }
+
   build() {
     if (Materials.supported()) {
       WithTheme({ colorMode: Materials.mode(this.palette) }) {
-        Navigation() {}
-          .title({ builder: this.content, height: this.controlHeight }, this.titleOptions())
-          .titleMode(NavigationTitleMode.Mini).hideBackButton(true).hideToolBar(true)
-          .mode(NavigationMode.Stack).width('100%').height(this.controlHeight)
-          // 承载层与真实按钮保持相同圆角，避免露出原生方形背板。
-          .backgroundColor(Color.Transparent).borderRadius(this.radius).clip(true)
-          // 不继承键盘安全区，否则表单上抬时按钮可能留在键盘后面。
-          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-          .accessibilityLevel('no')
+        Stack({ alignContent: Alignment.TopStart }) {
+          Navigation() {}
+            .title({ builder: () => { this.titleContent(); }, height: this.controlHeight + 2 * MATERIAL_DRAW_OVERFLOW }, this.titleOptions())
+            .titleMode(NavigationTitleMode.Mini).hideBackButton(true).hideToolBar(true)
+            .mode(NavigationMode.Stack)
+            .width('calc(100% + ' + (2 * MATERIAL_DRAW_OVERFLOW) + 'vp)')
+            .height(this.controlHeight + 2 * MATERIAL_DRAW_OVERFLOW)
+            .position({ x: -MATERIAL_DRAW_OVERFLOW, y: -MATERIAL_DRAW_OVERFLOW })
+            .backgroundColor(Color.Transparent).borderRadius(this.radius + MATERIAL_DRAW_OVERFLOW).clip(true)
+            .responseRegion({ x: MATERIAL_DRAW_OVERFLOW - this.touchExpansion, y: MATERIAL_DRAW_OVERFLOW - this.touchExpansion,
+              width: 'calc(100% - ' + (2 * (MATERIAL_DRAW_OVERFLOW - this.touchExpansion)) + 'vp)',
+              height: this.controlHeight + 2 * this.touchExpansion })
+            // 不继承键盘安全区，否则表单上抬时按钮可能留在键盘后面。
+            .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+            .accessibilityLevel('no')
+        }.width('100%').height(this.controlHeight).backgroundColor(Color.Transparent).clip(false)
+          .responseRegion(this.contentRegion())
       }
     } else {
       this.content()

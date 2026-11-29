@@ -14,6 +14,19 @@
     "metadata": [{ "name": "avoid_cutout", "value": "true" }, { "name": "ohos.arkui.UIMaterial.state", "value": "enable" }],
     "abilities": [
       {
+        "name": "TaskPreviewAbility",
+        "srcEntry": "./ets/entryability/TaskPreviewAbility.ets",
+        "startWindowIcon": "$media:planer_start",
+        "startWindowBackground": "$color:start_window_background",
+        "launchType": "singleton",
+        "exported": true,
+        "skills": [{
+          "actions": ["ohos.want.action.viewData"],
+          "entities": ["entity.system.browsable", "entity.system.default"],
+          "uris": [{ "scheme": "planerharmony", "host": "schedule", "path": "preview" }]
+        }]
+      },
+      {
         "name": "EntryAbility",
         "orientation": "auto_rotation",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
@@ -31,6 +44,11 @@
             "actions": [
               "ohos.want.action.home"
             ]
+          },
+          {
+            "actions": ["ohos.want.action.viewData"],
+            "entities": ["entity.system.browsable", "entity.system.default"],
+            "uris": [{ "scheme": "planerharmony", "host": "schedule", "path": "receive" }]
           }
         ]
       }

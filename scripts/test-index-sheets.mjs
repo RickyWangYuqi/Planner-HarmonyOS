@@ -51,8 +51,11 @@ const context=vm.createContext({...modelApi,TouchType,SheetSize:{FIT_CONTENT:'fi
   EditorMaterialRefresh:{request:()=>{refreshes++;}}});
 vm.runInContext(compile(feedback+'\nclass Harness {\n'+names.map(method).join('\n')+
   '\n}\nglobalThis.Harness=Harness;','Index-sheet-harness.ts'),context);
+const motionContext = { exports: {} };
+const motionSource = readFileSync(path.join(root, 'entry/src/main/ets/theme/ScrollHeaderMotion.ets'), 'utf8').replace(/@Observed\s*/, '');
+vm.runInNewContext(ts.transpileModule(motionSource, { compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS } }).outputText, motionContext);
 function fixture() {
-  const page=new context.Harness();page.data=modelApi.freshData();
+  const page=new context.Harness();page.homeTitleMotion=new motionContext.exports.ScrollHeaderMotion();page.data=modelApi.freshData();
   page.data.currentDate=page.data.lastRolloverDate=modelApi.todayKey();
   page.modal='';page.sheetShown=false;page.modalPressedButton='';page.viewportWidth=400;
   page.restoreTarget='today';page.restoreDate='';page.selectedTask=new modelApi.Task();

@@ -37,7 +37,7 @@ export struct IconButton {
     .responseRegion({ x: Math.min(0, (this.buttonSize - 44) / 2), y: Math.min(0, (this.buttonSize - 44) / 2),
       width: Math.max(44, this.buttonSize), height: Math.max(44, this.buttonSize) })
     .attributeModifier(new PlanerControlModifier(this.palette, this.tone === 'accent', this.icon === 'trash',
-      this.icon === 'plus' || this.icon === 'close' || this.icon === 'trash')).accessibilityText(this.label)
+      this.icon === 'plus' || this.icon === 'close' || this.icon === 'trash', undefined, this.buttonSize <= 32)).accessibilityText(this.label)
     .scale({ x: this.pressed ? 0.90 : 1, y: this.pressed ? 0.90 : 1 })
     .onTouch((event: TouchEvent): void => {
       if (event.type === TouchType.Down) this.updatePressed(true);
@@ -50,7 +50,8 @@ export struct IconButton {
 
   build() {
     if (this.icon === 'plus' || this.icon === 'close' || this.icon === 'trash') {
-      MaterialButtonScope({ palette: this.palette, controlHeight: this.buttonSize, radius: this.cornerRadius, content: () => {
+      MaterialButtonScope({ palette: this.palette, controlHeight: this.buttonSize, radius: this.cornerRadius,
+        touchExpansion: Math.max(0, (44 - this.buttonSize) / 2), content: () => {
         this.buttonContent()
       } }).width(this.buttonSize).height(this.buttonSize)
     } else {

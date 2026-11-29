@@ -27,6 +27,8 @@ export struct PlanerIcon {
       case 'up':
       case 'down':
       case 'history':
+      case 'stop':
+      case 'archive':
         return true;
       default:
         return false;
@@ -62,6 +64,8 @@ export struct PlanerIcon {
       case 'up': return $r('sys.symbol.chevron_up');
       case 'down': return $r('sys.symbol.chevron_down');
       case 'history': return $r('sys.symbol.arrow_counterclockwise_clock');
+      case 'stop': return $r('sys.symbol.stop_circle');
+      case 'archive': return $r('sys.symbol.archivebox');
       default: return $r('sys.symbol.plus');
     }
   }

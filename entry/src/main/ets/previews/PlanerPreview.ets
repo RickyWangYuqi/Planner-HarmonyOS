@@ -58,7 +58,7 @@ struct PlanerPreview {
           })
         } else if (this.view === 'history') {
           HistoryView({
-            data: this.data,
+            history: this.data.history,
             palette: this.colors(),
             onBack: (): void => { this.view = 'settings'; },
             onRestore: (task: Task, date: string): void => {

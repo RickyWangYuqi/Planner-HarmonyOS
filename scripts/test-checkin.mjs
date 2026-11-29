@@ -29,9 +29,9 @@ function load(name) {
   return module.exports;
 }
 const { AppData, AppAction, Task, HistoryEntry } = load('PlanerModel');
-const { CheckInItem } = load('CheckInModel');
+const { CheckInItem, CheckInRecord } = load('CheckInModel');
 const { reduce, normalizeData, taskDelayText } = load('PlanerEngine');
-const { validateCheckIn, validateCheckInAction, parseCheckInName, formatCheckInName, nextCheckInName, isCheckInDate, checkInStats, checkInTimeline, previewCheckInRecord, checkInFutureTimeline, checkInEditableRecord } = load('CheckInEngine');
+const { validateCheckIn, validateCheckInAction, parseCheckInName, formatCheckInName, nextCheckInName, isCheckInDate, checkInStats, checkInTimeline, previewCheckInRecord, checkInFutureTimeline, checkInEditableRecord, previewCheckInRestore, quotaStatus, checkInQuotaTimeline, checkInQuotaStats } = load('CheckInEngine');
 let passed = 0;
 function assert(condition, message) { if (!condition) throw new Error(message); passed++; console.log('  ✓ ' + message); }
 function fresh(date = '2026-08-24') { const data = new AppData(); data.currentDate = date; data.lastRolloverDate = date; return data; }
@@ -120,9 +120,9 @@ assert(task(shared, '2026-08-24') && record(shared, '2026-08-24').status === 're
 shared = run(shared, 'DELETE_TASK', { id }); shared = run(shared, 'CHECKIN_SYNC');
 assert(record(shared, '2026-08-24').status === 'ready' && record(shared, '2026-08-24').taskDetached && !task(shared, '2026-08-24'), '删除关联日程仅解除显示，周期仍未完成且不自动重建');
 let pause = save(fresh()); pause = run(pause, 'CHECKIN_PAUSE', { id: 'word' }); pause = next(pause, '2026-08-26');
-assert(!record(pause, '2026-08-25') && task(pause, '2026-08-24') && checkInStats(pause).total === 1, '暂停保留已有任务，暂停日期不生成也不计分母');
+assert(!record(pause, '2026-08-25') && !task(pause, '2026-08-24') && checkInStats(pause).total === 0, '暂停回收未完成日程，暂停日期不生成也不计分母');
 pause = run(pause, 'CHECKIN_RESUME', { id: 'word' });
-assert(record(pause, '2026-08-26').status === 'ready' && checkInStats(pause).total === 2, '恢复后当期继续生成');
+assert(record(pause, '2026-08-26').status === 'ready' && checkInStats(pause).total === 1, '恢复后当期继续生成');
 assert(isCheckInDate(item({ frequency: 'weekly', weekdays: [1, 3] }), '2026-08-24') && !isCheckInDate(item({ frequency: 'weekly', weekdays: [1, 3] }), '2026-08-25'), '周节律仅指定星期有效');
 assert(!isCheckInDate(item({ frequency: 'monthly', monthDays: [31], startDate: '2026-01-01' }), '2026-02-28'), '月31日不会迁移至短月月末');
 let schedule = save(fresh('2026-10-26'), item({ startDate: '2026-10-20' })); schedule = save(schedule, item({ ...schedule.checkIns[0], startDate: '2026-10-01' }));
@@ -220,6 +220,9 @@ assert(previewCheckInRecord(fixed, 'word', '2026-09-30').name === '背单词289-
 let futureStart = save(fresh(), item({ startDate: '2026-09-01', autoIncrement: true }));
 assert(!previewCheckInRecord(futureStart, 'word', '2026-08-31') && previewCheckInRecord(futureStart, 'word', '2026-09-01').name === '背单词289-298' && previewCheckInRecord(futureStart, 'word', '2026-09-03').name === '背单词309-318', '未来开始日用初始名称，其后按实际周期接续');
 let pauses = save(fresh(), item({ autoIncrement: true })); pauses = next(pauses, '2026-08-25'); pauses = run(pauses, 'CHECKIN_PAUSE', { id: 'word' });
+assert(!checkInTimeline(pauses, 'word').some(r => r.key === '2026-08-25') && !previewCheckInRecord(pauses, 'word', '2026-08-25'), '暂停当日隐藏未完成快照');
+const resumedToday = run(pauses, 'CHECKIN_RESUME', { id: 'word' });
+assert(checkInTimeline(resumedToday, 'word')[0].key === '2026-08-25', '同日恢复重现本期');
 assert(!previewCheckInRecord(pauses, 'word', '2026-08-26') && checkInFutureTimeline(pauses, 'word').length === 0, '暂停中不生成任意未来建议或死循环扫描');
 pauses = next(pauses, '2026-08-28'); pauses = run(pauses, 'CHECKIN_RESUME', { id: 'word' });
 assert(record(pauses, '2026-08-28').name === '背单词309-318' && previewCheckInRecord(pauses, 'word', '2026-08-29').name === '背单词319-328', '暂停区间不消耗编号，恢复日继续下一有效周期');
@@ -443,5 +446,396 @@ const weeklyProgressItem = item({ ...progressState.checkIns[0], frequency: 'week
 assert(checkInEditableRecord(progressState, weeklyProgressItem).key === '2026-08-26', '编辑器以草稿新节律定位首个有效周期，不把开始日当作必打日');
 const pausedProgress = run(progressState, 'CHECKIN_PAUSE', { id: 'word' });
 assert(checkInEditableRecord(pausedProgress, pausedProgress.checkIns[0]).progress === 75 && !checkInEditableRecord(pausedProgress, item({ ...pausedProgress.checkIns[0], startDate: '2026-08-25' })), '暂停后可读已有今日进度，不预造暂停期间未来进度');
+
+console.log('21) 结束打卡收入历史、恢复从当天继续');
+let archived = save(fresh(), item({ name: '看网课第10节', step: 1, autoIncrement: true }));
+for (const day of ['2026-08-25', '2026-08-26', '2026-08-27', '2026-08-28']) archived = next(archived, day);
+archived = run(archived, 'CHECKIN_COMPLETE', { id: 'word', key: '2026-08-28' });
+assert(record(archived, '2026-08-28').name === '看网课第14节' && archived.todayTasks.length === 5, '结束前已完成第14节，今日仍保留未完成旧周期');
+const completedBeforeEnd = archived.todayTasks.filter(value => value.completed).length;
+archived = run(archived, 'CHECKIN_END', { id: 'word' });
+assert(archived.checkIns.length === 1 && archived.checkIns[0].endedDate === '2026-08-28' && archived.checkIns[0].paused, '结束打卡标记结束日并转为暂停，计划仍保留在打卡数据中');
+assert(archived.todayTasks.length === completedBeforeEnd && archived.todayTasks.every(value => value.completed) && archived.futureTasks.length === 0, '结束只移除未完成的当日与未来日程，已完成项保留');
+assert(archived.checkInRecords.length === 5 && record(archived, '2026-08-27').status === 'ready', '结束不清除任何周期快照，历史记录完整保留');
+assert(checkInStats(archived).total === 0 && checkInStats(archived, 'word').total === 5 && checkInStats(archived, 'word').completed === 1, '整体统计排除已结束计划，单独查询仍能看到该计划的历史统计');
+assert(checkInFutureTimeline(archived, 'word', 5).length === 0 && checkInTimeline(archived, 'word', 5)[0].key === '2026-08-28', '结束后不再投影未来周期，历史时间线仍从结束日向前读取');
+assert(error(archived, 'CHECKIN_END', { id: 'word' }) === '该打卡已结束' && !error(archived, 'CHECKIN_RESTORE', { id: 'word' }), '重复结束被拒绝，已结束计划可以恢复');
+assert(previewCheckInRestore(archived, 'word').key === '2026-08-28' && previewCheckInRestore(archived, 'word').name === '看网课第14节', '当天恢复沿用当天已有周期，不额外推进编号');
+archived = run(archived, 'CHECKIN_RESTORE', { id: 'word' });
+assert(archived.checkIns[0].endedDate === '' && !archived.checkIns[0].paused && archived.checkIns[0].pauses[0].to === '2026-08-28', '恢复清空结束日并把开放暂停闭合到恢复日');
+assert(archived.checkInRecords.length === 5 && archived.todayTasks.length === 1 && record(archived, '2026-08-28').status === 'completed', '当天恢复不重复生成周期，也不复活已移除的未完成日程');
+archived = run(archived, 'CHECKIN_END', { id: 'word' });
+archived = next(archived, '2026-09-05');
+assert(archived.checkInRecords.length === 5 && archived.todayTasks.length === 0, '结束期间跨日不生成任何周期或日程');
+const archivedPreview = previewCheckInRestore(archived, 'word');
+assert(archivedPreview.key === '2026-09-05' && archivedPreview.name === '看网课第15节', '结束 8 天后恢复，编号只按有效周期续接而不是按日历天跳号');
+archived = run(archived, 'CHECKIN_RESTORE', { id: 'word' });
+assert(record(archived, '2026-09-05').name === '看网课第15节' && task(archived, '2026-09-05') && !record(archived, '2026-08-29'), '恢复日生成第15节并重新进入今日日程，结束期间不留空周期');
+archived = next(archived, '2026-09-06');
+assert(record(archived, '2026-09-06').name === '看网课第16节' && archived.checkIns[0].name === '看网课第16节', '恢复后的下一期继续递增，计划当前名称同步推进');
+let rangeArchived = save(fresh(), item({ name: '背单词289-298', step: 10, autoIncrement: true }));
+rangeArchived = next(rangeArchived, '2026-08-25');
+rangeArchived = run(rangeArchived, 'CHECKIN_END', { id: 'word' });
+rangeArchived = next(rangeArchived, '2026-09-10');
+assert(previewCheckInRestore(rangeArchived, 'word').name === '背单词309-318', '区间接续计划恢复后下一段是309-318，不丢失区间宽度');
+rangeArchived = run(rangeArchived, 'CHECKIN_RESTORE', { id: 'word' });
+assert(record(rangeArchived, '2026-09-10').name === '背单词309-318' && next(rangeArchived, '2026-09-11').checkInRecords.some(value => value.key === '2026-09-11' && value.name === '背单词319-328'), '区间接续恢复后继续按每期10个推进');
+let weeklyArchived = save(fresh(), item({ name: '看网课第10节', step: 1, autoIncrement: true, frequency: 'weekly', weekdays: [1] }));
+weeklyArchived = next(weeklyArchived, '2026-08-31');
+weeklyArchived = run(weeklyArchived, 'CHECKIN_END', { id: 'word' });
+weeklyArchived = next(weeklyArchived, '2026-09-02');
+assert(previewCheckInRestore(weeklyArchived, 'word').key === '2026-09-07' && previewCheckInRestore(weeklyArchived, 'word').name === '看网课第12节', '每周计划在非打卡日恢复时顺延到下一个有效星期并续接编号');
+weeklyArchived = run(weeklyArchived, 'CHECKIN_RESTORE', { id: 'word' });
+assert(weeklyArchived.todayTasks.length === 0 && !record(weeklyArchived, '2026-09-02'), '非打卡日恢复不生成当天日程');
+weeklyArchived = next(weeklyArchived, '2026-09-07');
+assert(record(weeklyArchived, '2026-09-07').name === '看网课第12节' && task(weeklyArchived, '2026-09-07'), '每周计划恢复后的下一个星期一生成第12节');
+let pausedArchive = save(fresh(), item({ name: '看网课第10节', step: 1, autoIncrement: true }));
+pausedArchive = run(pausedArchive, 'CHECKIN_PAUSE', { id: 'word' }); pausedArchive = next(pausedArchive, '2026-08-27');
+pausedArchive = run(pausedArchive, 'CHECKIN_END', { id: 'word' }); pausedArchive = next(pausedArchive, '2026-09-01');
+const pausedArchivePauses = pausedArchive.checkIns[0].pauses.length;
+assert(previewCheckInRestore(pausedArchive, 'word').name === '看网课第11节', '先暂停再结束的计划恢复后仍从暂停前最后一期续接');
+pausedArchive = run(pausedArchive, 'CHECKIN_RESTORE', { id: 'word' });
+assert(pausedArchive.checkIns[0].pauses.length === pausedArchivePauses && pausedArchive.checkIns[0].pauses.every(value => value.to) && record(pausedArchive, '2026-09-01').name === '看网课第11节', '已有暂停区间被闭合而不是叠加第二个，恢复日正常生成下一期');
+const endedEdit = save(archived, item({ ...archived.checkIns[0], name: '结束改名第20节' }));
+assert(endedEdit.checkIns[0].endedDate === '' && endedEdit.checkIns[0].name === '结束改名第20节', '恢复后的计划可正常编辑改名，编辑不会误写结束日');
+let endedForEdit = run(rangeArchived, 'CHECKIN_END', { id: 'word' });
+endedForEdit = save(endedForEdit, item({ ...endedForEdit.checkIns[0], name: '结束态改名第1节' }));
+assert(endedForEdit.checkIns[0].endedDate === '2026-09-10' && endedForEdit.checkIns[0].paused, '编辑表单不能把已结束计划改回进行中');
+let activeAndEnded = save(fresh(), item({ id: 'word', name: '看网课第10节', step: 1, autoIncrement: true }));
+activeAndEnded = save(activeAndEnded, item({ id: 'run', name: '跑步', startDate: '2026-08-24', autoIncrement: false }));
+activeAndEnded = run(activeAndEnded, 'CHECKIN_END', { id: 'word' });
+assert(activeAndEnded.checkInRecords.some(value => value.itemId === 'word') && checkInStats(activeAndEnded).total === 1 && checkInStats(activeAndEnded).completed === 0, '结束一个计划后整体统计只保留进行中计划，已结束计划的快照不再计入');
+const endedSnapshot = JSON.stringify(activeAndEnded);
+const deletedEnded = run(activeAndEnded, 'CHECKIN_DELETE', { id: 'word' });
+assert(deletedEnded.checkIns.length === 1 && deletedEnded.checkIns[0].id === 'run' && !deletedEnded.checkInRecords.some(value => value.itemId === 'word') && JSON.parse(endedSnapshot).checkInRecords.length === 2, '永久删除已结束计划清理其全部记录，不影响进行中的计划');
+const clearedArchive = run(activeAndEnded, 'CHECKIN_CLEAR_ARCHIVE');
+assert(clearedArchive.checkIns.length === 1 && clearedArchive.checkIns[0].id === 'run' && !clearedArchive.checkInRecords.some(value => value.itemId === 'word'), '清空历史打卡只删除已结束计划及其记录');
+assert(!error(activeAndEnded, 'CHECKIN_CLEAR_ARCHIVE') && error(activeAndEnded, 'CHECKIN_RESTORE', { id: 'run' }) === '该打卡尚未结束' && previewCheckInRestore(activeAndEnded, 'run') === undefined, '清空动作无需选中计划，进行中的计划不能恢复或生成恢复预览');
+const normalizedEnded = normalizeData(JSON.parse(JSON.stringify(activeAndEnded)));
+assert(normalizedEnded.checkIns[0].endedDate === '2026-08-24' && normalizedEnded.checkIns[0].paused && normalizedEnded.checkIns[0].pauses.some(value => !value.to), '重启后结束状态、暂停与开放区间保持，历史打卡仍可恢复');
+const legacyActive = JSON.parse(JSON.stringify(activeAndEnded)); delete legacyActive.checkIns[0].endedDate;
+legacyActive.checkIns[0].paused = false; legacyActive.checkIns[0].pauses = [];
+assert(normalizeData(legacyActive).checkIns[0].endedDate === '' && !normalizeData(legacyActive).checkIns[0].paused, '旧数据没有结束字段时按进行中读取');
+const endedNotPaused = JSON.parse(JSON.stringify(activeAndEnded)); endedNotPaused.checkIns[0].paused = false; endedNotPaused.checkIns[0].pauses = [];
+const repairedEnded = normalizeData(endedNotPaused);
+assert(repairedEnded.checkIns[0].paused && repairedEnded.checkIns[0].pauses.length === 1 && !repairedEnded.checkIns[0].pauses[0].to, '结束日存在但暂停状态缺失时，读取补回暂停与开放区间，避免结束后继续生成');
+const invalidEnded = JSON.parse(JSON.stringify(activeAndEnded)); invalidEnded.checkIns[0].endedDate = '2026-13-40';
+assert(normalizeData(invalidEnded).checkIns[0].endedDate === '' && !normalizeData(invalidEnded).checkIns[0].endedDate, '无效结束日期被清除，不产生无法恢复的历史状态');
+
+console.log('22) 改频率后历史名称不会被重复分配');
+let dedupe = save(fresh('2026-11-05'), item({ name: '背单词359-368', startDate: '2026-11-04', frequency: 'weekly', weekdays: [4, 5, 6], autoIncrement: true, step: 10 }));
+dedupe = run(dedupe, 'CHECKIN_COMPLETE', { id: 'word', key: '2026-11-05' }); dedupe = next(dedupe, '2026-11-06');
+dedupe = run(dedupe, 'CHECKIN_COMPLETE', { id: 'word', key: '2026-11-06' }); dedupe = next(dedupe, '2026-11-07');
+dedupe = run(dedupe, 'CHECKIN_COMPLETE', { id: 'word', key: '2026-11-07' }); dedupe = next(dedupe, '2026-11-08');
+assert(record(dedupe, '2026-11-07').name === '背单词379-388' && !record(dedupe, '2026-11-08'), '周日改频率前，周六是最后一期且周日不是有效周期');
+dedupe = save(dedupe, item({ ...dedupe.checkIns[0], weekdays: [3, 4, 5, 0] }));
+assert(record(dedupe, '2026-11-08').name === '背单词389-398', '在原本无周期的周日加入周日频率，只续接下一段而不是重复周六内容');
+dedupe = run(dedupe, 'CHECKIN_COMPLETE', { id: 'word', key: '2026-11-08' }); dedupe = next(dedupe, '2026-11-09');
+dedupe = save(dedupe, item({ ...dedupe.checkIns[0], weekdays: [1, 2, 3, 4, 5] }));
+assert(record(dedupe, '2026-11-09').name === '背单词399-408' && record(dedupe, '2026-11-08').name === '背单词389-398', '周一改频率加入周一，新周期使用下一段而不是复用周日的名称');
+assert(record(dedupe, '2026-11-09').name !== record(dedupe, '2026-11-08').name, '相邻两个有效周期不再出现同名内容');
+assert(previewCheckInRecord(dedupe, 'word', '2026-11-10').name === '背单词409-418', '改频率后后续周期继续按每期10个递增');
+const dedupeNames = dedupe.checkInRecords.filter(value => value.itemId === 'word' && value.key >= '2026-11-05' && value.key <= '2026-11-10')
+  .map(value => value.name);
+assert(new Set(dedupeNames).size === dedupeNames.length, '连续周期快照的名称唯一，时间线不会出现两期同名内容');
+let dedupeReady = save(fresh('2026-11-09'), item({ name: '看网课第10节', step: 1, autoIncrement: true, startDate: '2026-11-09', frequency: 'weekly', weekdays: [1] }));
+assert(record(dedupeReady, '2026-11-09').name === '看网课第10节', '今日已有未完成周期使用当前名称');
+dedupeReady = save(dedupeReady, item({ ...dedupeReady.checkIns[0], weekdays: [1, 2] }));
+assert(record(dedupeReady, '2026-11-09').name === '看网课第10节' && previewCheckInRecord(dedupeReady, 'word', '2026-11-10').name === '看网课第11节', '今日未完成周期仍可沿用原名称，修改频率不提前递增当天内容');
+dedupeReady = next(dedupeReady, '2026-11-10');
+assert(record(dedupeReady, '2026-11-10').name === '看网课第11节', '今日未完成时改频率，次日才递增');
+let dedupeDone = save(fresh('2026-11-09'), item({ name: '看网课第10节', step: 1, autoIncrement: true, startDate: '2026-11-09', frequency: 'weekly', weekdays: [1] }));
+dedupeDone = run(dedupeDone, 'CHECKIN_COMPLETE', { id: 'word', key: '2026-11-09' });
+dedupeDone = save(dedupeDone, item({ ...dedupeDone.checkIns[0], weekdays: [2] }));
+assert(record(dedupeDone, '2026-11-09').name === '看网课第10节' && previewCheckInRecord(dedupeDone, 'word', '2026-11-10').name === '看网课第11节', '今日已完成且新频率不再包含今天时，下一期直接续接');
+dedupeDone = next(dedupeDone, '2026-11-10');
+assert(record(dedupeDone, '2026-11-10').name === '看网课第11节' && task(dedupeDone, '2026-11-10'), '改频率后次日生成第11节而不是重复第10节');
+const dedupeReloaded = normalizeData(JSON.parse(JSON.stringify(dedupe)));
+assert(record(dedupeReloaded, '2026-11-09').name === '背单词399-408' && dedupeReloaded.checkIns[0].name === '背单词399-408', '重启后改名结果与生成标记保持一致，不会重新分配旧名称');
+
+console.log('24) 配额模式：每周 N 次、同日多次、顺延与编号');
+function quotaItem(patch = {}) { return Object.assign(new CheckInItem(), { id: 'quota', name: '跑步第1次', startDate: '2026-11-09', frequency: 'weekly', quota: 3, carryOver: true, autoIncrement: true, step: 1 }, patch); }
+let quota = save(fresh('2026-11-09'), quotaItem());
+let quotaNow = quotaStatus(quota, quota.checkIns[0]);
+assert(quotaNow.active && quotaNow.target === 3 && quotaNow.completed === 0 && quotaNow.remaining === 3, '每周 3 次：首期目标 3，未完成 0');
+quota = run(quota, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' });
+quota = run(quota, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' });
+assert(quotaStatus(quota, quota.checkIns[0]).completed === 2 && record(quota, '2026-11-09', 'quota').count === 2, '同一天可以完成多次并累计次数');
+quota = run(quota, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' });
+quotaNow = quotaStatus(quota, quota.checkIns[0]);
+assert(quotaNow.met && quotaNow.remaining === 0 && record(quota, '2026-11-09', 'quota').entries.length === 3, '一天内完成 3 次即可达成整周目标');
+assert(error(quota, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' }), '目标达成后不能再加次数');
+assert(quota.checkIns[0].name === '跑步第4次', '每次完成名称前进一次，三次后为第4次');
+assert(checkInQuotaTimeline(quota, 'quota').length === 1 && checkInQuotaTimeline(quota, 'quota')[0].completed === 3, '配额时间线按窗口汇总，不生成每日条目');
+const quotaSummary = checkInQuotaStats(quota, 'quota');
+assert(quotaSummary.total === 3 && quotaSummary.completed === 3 && quotaSummary.rate === 100, '配额统计按基础次数计算完成率');
+quota = run(quota, 'CHECKIN_QUOTA_REMOVE', { id: 'quota', key: '2026-11-09' });
+assert(quotaStatus(quota, quota.checkIns[0]).completed === 2 && quota.checkIns[0].name === '跑步第3次', 'LIFO 撤销恢复次数与下一名称');
+quota = run(quota, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' });
+
+let carry = save(fresh('2026-11-09'), quotaItem());
+carry = run(carry, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' });
+carry = run(carry, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' });
+carry = next(carry, '2026-11-16');
+let carryNow = quotaStatus(carry, carry.checkIns[0]);
+assert(carryNow.target === 4 && carryNow.debtIn === 1 && carryNow.completed === 0, '上周 2/3：本周目标累加为 4');
+for (let index = 0; index < 4; index++) carry = run(carry, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-16' });
+carryNow = quotaStatus(carry, carry.checkIns[0]);
+assert(carryNow.met && carryNow.target === 4 && carry.checkIns[0].name === '跑步第7次', '顺延后一天完成 4 次，名称连续前进到第7次');
+assert(record(carry, '2026-11-09', 'quota').count === 2 && record(carry, '2026-11-16', 'quota').count === 4, '旧周仍保留 2/3，新周记录 4 次');
+carry = next(carry, '2026-11-23');
+assert(quotaStatus(carry, carry.checkIns[0]).target === 3, '达成后下一周目标回到基础 3 次');
+
+let debt = save(fresh('2026-11-09'), quotaItem());
+debt = next(debt, '2026-11-16');
+assert(quotaStatus(debt, debt.checkIns[0]).target === 6, '欠账不封顶：0/3 后下一周目标 6');
+debt = next(debt, '2026-11-23');
+assert(quotaStatus(debt, debt.checkIns[0]).target === 9, '继续未完成时目标继续累加');
+
+let quotaRenamed = save(fresh('2026-11-09'), quotaItem());
+quotaRenamed = run(quotaRenamed, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' });
+quotaRenamed = save(quotaRenamed, Object.assign(quotaRenamed.checkIns[0].clone(), { name: '跑步第99次' }));
+assert(error(quotaRenamed, 'CHECKIN_QUOTA_REMOVE', { id: 'quota', key: '2026-11-09' }) !== '', '计划名称手改后拒绝撤销旧完成，避免编号倒退');
+
+let ranged = save(fresh('2026-11-09'), quotaItem({ name: '第1-10节', step: 10 }));
+ranged = run(ranged, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' });
+ranged = run(ranged, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' });
+assert(record(ranged, '2026-11-09', 'quota').entries[0].name === '第1-10节' && record(ranged, '2026-11-09', 'quota').entries[1].name === '第11-20节', '区间按每次完成顺序快照');
+assert(ranged.checkIns[0].name === '第21-30节', '完成两次后下一次仍为第21-30节，不跳区间');
+ranged = run(ranged, 'CHECKIN_QUOTA_REMOVE', { id: 'quota', key: '2026-11-09' });
+assert(ranged.checkIns[0].name === '第11-20节', '撤销后下一名称回到被撤的区间');
+
+let quotaMonthPlan = save(fresh('2026-11-10'), quotaItem({ frequency: 'monthly', quota: 5, name: '读书', autoIncrement: false }));
+for (let index = 0; index < 5; index++) quotaMonthPlan = run(quotaMonthPlan, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-10' });
+assert(quotaStatus(quotaMonthPlan, quotaMonthPlan.checkIns[0]).met && quotaStatus(quotaMonthPlan, quotaMonthPlan.checkIns[0]).windowStart === '2026-11-01', '每月 5 次：自然月窗口，一天完成 5 次达标');
+quotaMonthPlan = next(quotaMonthPlan, '2026-12-01');
+assert(quotaStatus(quotaMonthPlan, quotaMonthPlan.checkIns[0]).target === 5, '跨月后目标回到基础 5 次');
+
+let quotaSunday = save(fresh('2026-11-15'), quotaItem({ startDate: '2026-11-09' }));
+assert(quotaStatus(quotaSunday, quotaSunday.checkIns[0]).windowStart === '2026-11-09', '周日仍属于周一开始的同一窗口');
+quotaSunday = next(quotaSunday, '2026-11-16');
+assert(quotaStatus(quotaSunday, quotaSunday.checkIns[0]).windowStart === '2026-11-16', '周一进入新窗口');
+
+let endedQuota = save(fresh('2026-11-10'), quotaItem({ name: '第1-10节', step: 10 }));
+for (let index = 0; index < 3; index++) endedQuota = run(endedQuota, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-10' });
+endedQuota = run(endedQuota, 'CHECKIN_END', { id: 'quota' });
+const endedQuotaStats = checkInStats(endedQuota, 'quota');
+assert(endedQuotaStats.total === 3 && endedQuotaStats.completed === 3 && endedQuotaStats.rate === 100, '已结束的配额计划仍统计当期完成');
+assert(checkInQuotaTimeline(endedQuota, 'quota')[0].completed === 3, '结束当天仍计入结束窗口');
+
+
+console.log('25) 配额打卡页置顶与旧首页开关迁移');
+const defaultPinnedQuota = save(fresh('2026-11-09'), quotaItem());
+const defaultPinnedMonth = save(fresh('2026-11-09'), quotaItem({ frequency: 'monthly', quota: 5 }));
+assert(new CheckInItem().quotaPinned && defaultPinnedQuota.checkIns[0].quotaPinned && defaultPinnedMonth.checkIns[0].quotaPinned, '新建每周 / 每月次数计划默认开启打卡页置顶');
+const legacyQuota = JSON.parse(JSON.stringify(defaultPinnedQuota)); delete legacyQuota.checkIns[0].quotaPinned;
+const legacyQuotaMigrated = normalizeData(legacyQuota);
+assert(legacyQuotaMigrated.checkIns[0].quotaPinned && JSON.stringify(legacyQuotaMigrated.checkIns[0].schedules) === JSON.stringify(defaultPinnedQuota.checkIns[0].schedules), '旧配额缺少置顶字段时默认开启，节律快照不改变');
+legacyQuota.checkIns[0].showQuotaCard = false;
+const hiddenLegacyQuota = normalizeData(legacyQuota);
+assert(hiddenLegacyQuota.checkIns[0].quotaPinned && !Object.hasOwn(hiddenLegacyQuota.checkIns[0], 'showQuotaCard'), '旧首页隐藏开关不转译为取消置顶，读取后退役旧字段');
+legacyQuota.checkIns[0].showQuotaCard = true;
+assert(normalizeData(legacyQuota).checkIns[0].quotaPinned, '旧首页显示开关同样迁移为打卡页默认置顶');
+assert([undefined, null, 0, 'false'].every(value => CheckInItem.copy({ ...quotaItem(), quotaPinned: value }).quotaPinned), '只有明确的布尔 false 才取消置顶，缺省或损坏值回到默认');
+let unpinnedQuota = run(defaultPinnedQuota, 'CHECKIN_QUOTA_PIN', { id: 'quota', quotaPinned: false });
+assert(!unpinnedQuota.checkIns[0].quotaPinned && defaultPinnedQuota.checkIns[0].quotaPinned, '用户取消置顶通过独立动作生效，并保持 reducer 原状态不可变');
+const unpinnedClone = unpinnedQuota.clone(); unpinnedClone.checkIns[0].quotaPinned = true;
+assert(!unpinnedQuota.checkIns[0].quotaPinned && unpinnedClone.checkIns[0].quotaPinned, 'clone 保留并隔离取消置顶偏好');
+unpinnedQuota = normalizeData(JSON.parse(JSON.stringify(unpinnedQuota)));
+assert(!unpinnedQuota.checkIns[0].quotaPinned, '取消置顶持久保存，重新加载不会被默认值覆盖');
+unpinnedQuota = save(unpinnedQuota, Object.assign(unpinnedQuota.checkIns[0].clone(), { name: '游泳第1次', group: '运动' }));
+assert(!unpinnedQuota.checkIns[0].quotaPinned && unpinnedQuota.checkIns[0].name === '游泳第1次', '编辑名称和分组后仍保留取消置顶偏好');
+unpinnedQuota = run(unpinnedQuota, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' });
+assert(!unpinnedQuota.checkIns[0].quotaPinned && record(unpinnedQuota, '2026-11-09', 'quota').count === 1 && unpinnedQuota.checkIns[0].name === '游泳第2次', '完成次数打卡推进编号且不改变置顶偏好');
+unpinnedQuota = run(unpinnedQuota, 'CHECKIN_QUOTA_REMOVE', { id: 'quota', key: '2026-11-09' });
+assert(!unpinnedQuota.checkIns[0].quotaPinned && quotaStatus(unpinnedQuota, unpinnedQuota.checkIns[0]).completed === 0 && unpinnedQuota.checkIns[0].name === '游泳第1次', '撤销次数打卡恢复编号且不改变置顶偏好');
+const pinSchedules = JSON.stringify(unpinnedQuota.checkIns[0].schedules);
+const pinRecords = JSON.stringify(unpinnedQuota.checkInRecords);
+let repinnedQuota = run(unpinnedQuota, 'CHECKIN_QUOTA_PIN', { id: 'quota', quotaPinned: true });
+assert(repinnedQuota.checkIns[0].quotaPinned && JSON.stringify(repinnedQuota.checkIns[0].schedules) === pinSchedules && JSON.stringify(repinnedQuota.checkInRecords) === pinRecords, '重新置顶仅更新展示偏好，不生成节律版本或重写完成记录');
+const reloadedPinned = normalizeData(JSON.parse(JSON.stringify(repinnedQuota)));
+assert(JSON.stringify(normalizeData(JSON.parse(JSON.stringify(reloadedPinned)))) === JSON.stringify(reloadedPinned), '配额置顶迁移重复加载保持幂等');
+repinnedQuota = next(repinnedQuota, '2026-11-16'); repinnedQuota = run(repinnedQuota, 'SELECT_DATE', { key: '2026-11-23' });
+assert(repinnedQuota.checkIns[0].quotaPinned && repinnedQuota.todayTasks.length === 0 && repinnedQuota.futureTasks.length === 0, '置顶配额跨周和预览未来仍不生成首页日程或未来日程');
+let fixedPinPreference = save(fresh('2026-08-24'), item({ quotaPinned: false, autoIncrement: true }));
+fixedPinPreference = next(fixedPinPreference, '2026-08-25');
+assert(!fixedPinPreference.checkIns[0].quotaPinned && task(fixedPinPreference, '2026-08-25').text === '背单词299-308' && record(fixedPinPreference, '2026-08-24').name === '背单词289-298', '固定日期计划的生成、延期和编号接续不受配额置顶偏好影响');
+fixedPinPreference = run(fixedPinPreference, 'CHECKIN_COMPLETE', { id: 'word', key: '2026-08-25' });
+assert(!fixedPinPreference.checkIns[0].quotaPinned && record(fixedPinPreference, '2026-08-25').status === 'completed' && task(fixedPinPreference, '2026-08-25').completed, '固定日期计划仍正常完成并与日程联动');
+
+console.log('26) 配额置顶独立动作只更新展示偏好');
+let pinOnly = run(defaultPinnedQuota, 'CHECKIN_QUOTA_ADD', { id: 'quota', key: '2026-11-09' });
+// 模拟旧版单编号配额保存的 useRange=false，置顶不能顺带归一化为 true。
+pinOnly.checkIns[0].useRange = false;
+const beforePinOnly = JSON.stringify(pinOnly);
+const pinOnlyExpected = JSON.parse(beforePinOnly); pinOnlyExpected.checkIns[0].quotaPinned = false;
+const pinOnlyChanged = run(pinOnly, 'CHECKIN_QUOTA_PIN', { id: 'quota', quotaPinned: false });
+assert(JSON.stringify(pinOnlyChanged) === JSON.stringify(pinOnlyExpected), '取消置顶只修改 quotaPinned，完整计划字段、历史、计数、日程和偏好均不变');
+assert(!pinOnlyChanged.checkIns[0].useRange && JSON.stringify(pinOnly) === beforePinOnly, '旧 useRange=false 不被重算且原状态保持不变');
+assert(JSON.stringify(run(pinOnlyChanged, 'CHECKIN_QUOTA_PIN', { id: 'quota', quotaPinned: false })) === JSON.stringify(pinOnlyChanged), '重复设置相同置顶状态无其他副作用');
+assert(JSON.stringify(run(pinOnlyChanged, 'CHECKIN_QUOTA_PIN', { id: 'quota', quotaPinned: true })) === beforePinOnly, '重新置顶只还原偏好，不经名称解析或计划保存');
+const pausedPinOnly = run(pinOnly, 'CHECKIN_PAUSE', { id: 'quota' });
+const pausedPinExpected = JSON.parse(JSON.stringify(pausedPinOnly)); pausedPinExpected.checkIns[0].quotaPinned = false;
+assert(!error(pausedPinOnly, 'CHECKIN_QUOTA_PIN', { id: 'quota', quotaPinned: false }) && JSON.stringify(run(pausedPinOnly, 'CHECKIN_QUOTA_PIN', { id: 'quota', quotaPinned: false })) === JSON.stringify(pausedPinExpected), '暂停中的配额允许修改置顶，暂停区间和全部其他数据不变');
+assert(error(pinOnly, 'CHECKIN_QUOTA_PIN', { id: 'missing', quotaPinned: false }) && JSON.stringify(run(pinOnly, 'CHECKIN_QUOTA_PIN', { id: 'missing', quotaPinned: false })) === beforePinOnly, '不存在的计划拒绝置顶动作且不修改数据');
+const fixedPinBefore = JSON.stringify(fixedPinPreference);
+assert(error(fixedPinPreference, 'CHECKIN_QUOTA_PIN', { id: 'word', quotaPinned: true }) && JSON.stringify(run(fixedPinPreference, 'CHECKIN_QUOTA_PIN', { id: 'word', quotaPinned: true })) === fixedPinBefore, '固定日期计划拒绝配额置顶动作且不修改数据');
+const endedPinOnly = run(pinOnly, 'CHECKIN_END', { id: 'quota' }); const endedPinBefore = JSON.stringify(endedPinOnly);
+assert(error(endedPinOnly, 'CHECKIN_QUOTA_PIN', { id: 'quota', quotaPinned: false }) && JSON.stringify(run(endedPinOnly, 'CHECKIN_QUOTA_PIN', { id: 'quota', quotaPinned: false })) === endedPinBefore, '已结束计划拒绝置顶动作且不修改历史数据');
+assert([undefined, null, 0, 1, 'false', 'true'].every(value => error(pinOnly, 'CHECKIN_QUOTA_PIN', { id: 'quota', quotaPinned: value }) && JSON.stringify(run(pinOnly, 'CHECKIN_QUOTA_PIN', { id: 'quota', quotaPinned: value })) === beforePinOnly), '缺少或非布尔置顶参数被拒绝，不按真值强制转换也不改变数据');
+
+console.log('23) 从某条历史日程设置本期进度');
+let targeted = save(fresh('2026-11-05'), item({ name: '看网课第10节', step: 1, autoIncrement: true, startDate: '2026-11-05', frequency: 'daily' }));
+for (const day of ['2026-11-06', '2026-11-07', '2026-11-08', '2026-11-09']) targeted = next(targeted, day);
+assert(record(targeted, '2026-11-07').progress === null && record(targeted, '2026-11-09').progress === null, '默认过去与今天的周期都没有进度');
+targeted = run(targeted, 'CHECKIN_SAVE', { checkIn: targeted.checkIns[0], progress: 50, key: '2026-11-07' });
+assert(record(targeted, '2026-11-07').progress === 50 && record(targeted, '2026-11-09').progress === null, '指定历史期数只写入该期进度，不落到今天');
+assert(task(targeted, '2026-11-07').progress === 50 && !task(targeted, '2026-11-07').completed, '指定期数的关联日程同步百分比且不会误标完成');
+assert(record(targeted, '2026-11-07').status === 'ready' && record(targeted, '2026-11-07').completedAt === '', '低于 100% 保持未完成并清除完成时间');
+targeted = run(targeted, 'CHECKIN_SAVE', { checkIn: targeted.checkIns[0], progress: 100, key: '2026-11-07' });
+assert(record(targeted, '2026-11-07').status === 'completed' && task(targeted, '2026-11-07').completed && task(targeted, '2026-11-07').progress === 100, '指定历史期数设为 100% 完成该期并同步日程');
+targeted = run(targeted, 'CHECKIN_SAVE', { checkIn: targeted.checkIns[0], progress: null, key: '2026-11-07' });
+assert(record(targeted, '2026-11-07').progress === null && record(targeted, '2026-11-07').status === 'completed', '清除指定期数百分比不自动撤销该期完成状态');
+targeted = run(targeted, 'CHECKIN_SAVE', { checkIn: targeted.checkIns[0], progress: 50, key: '2026-11-10' });
+assert(record(targeted, '2026-11-10') === undefined && record(targeted, '2026-11-09').progress === null, '未来日期没有快照时不为它伪造进度记录');
+targeted = run(targeted, 'CHECKIN_SAVE', { checkIn: targeted.checkIns[0], progress: 50, key: '2026-11-01' });
+assert(record(targeted, '2026-11-01') === undefined, '开始日期之前的日期不能写入进度');
+targeted = run(targeted, 'CHECKIN_SAVE', { checkIn: targeted.checkIns[0], progress: 25 });
+assert(record(targeted, '2026-11-09').progress === 25 && record(targeted, '2026-11-07').progress === null, '不指定期数时仍按今天 / 下一有效周期写入进度');
+let orphan = save(fresh('2026-11-09'), item({ name: '看网课第10节', step: 1, autoIncrement: true, startDate: '2026-11-05', frequency: 'daily' }));
+orphan.checkInRecords.push(Object.assign(new CheckInRecord(), { itemId: 'word', key: '2026-11-06', status: 'ready', name: '看网课第11节' }));
+const orphanTaskCount = orphan.todayTasks.length;
+orphan = run(orphan, 'CHECKIN_SAVE', { checkIn: orphan.checkIns[0], progress: 50, key: '2026-11-06' });
+assert(record(orphan, '2026-11-06').progress === 50 && orphan.todayTasks.length === orphanTaskCount + 1 && task(orphan, '2026-11-06')?.progress === 50, '历史期数没有关联日程时按现有规则补出该期延期日程并同步进度');
+
+// 隔空传送往返真实编码、导入和冷启动读取流程。
+const { sharePlan, shareSchedule, decodeTransfer, importTransfer } = load('GestureTransfer');
+const receive = (data, link) => importTransfer(data, decodeTransfer(link));
+const transferDate = '2026-08-24';
+const transferTask = Object.assign(new Task(), { id: 'transfer-test', text: '旅行 & 购物 #1', group: '周末', progress: 37,
+  dueDate: '2026-08-28', scheduledDate: '2026-08-28' });
+const taskLink = shareSchedule(transferTask, 'future');
+const newTaskData = receive(fresh(), taskLink);
+assert(newTaskData.futureTasks[0].text === transferTask.text && newTaskData.futureTasks[0].progress === 37 &&
+  newTaskData.groups.includes('周末'), '隔空传入的未来日程保留正文、进度和分组');
+assert(receive(newTaskData, taskLink) === newTaskData, '重复收到日程不会重复写入');
+const shareSource = run(save(fresh(), item({name:'看网课第10节',step:1,autoIncrement:true})), 'CHECKIN_COMPLETE', {id:'word',key:transferDate});
+const planLink = sharePlan(shareSource,'word');
+const resumed = normalizeData(JSON.parse(JSON.stringify(receive(fresh(),planLink))));
+assert(record(resumed,transferDate).status === 'completed' && task(resumed,transferDate).completed, '默认接续的计划在重启后保留已完成记录和当日日程');
+assert(task(next(resumed,'2026-08-25'),'2026-08-25').text === '看网课第11节','接续计划的下一期从正确编号开始');
+assert(receive(resumed,planLink) === resumed,'重复传送不会覆盖接收端的打卡');
+shareSource.settings.shareCheckInProgress=false;
+const templateLink=sharePlan(shareSource,'word');
+const rulesOnly = fresh('2026-08-28');
+rulesOnly.settings.shareCheckInProgress = false;
+const newPlan=receive(rulesOnly,templateLink);
+assert(templateLink === planLink && newPlan.checkIns[0].startDate==='2026-08-28' &&
+  !task(newPlan,'2026-08-28').completed && newPlan.checkInRecords.length===1,'关闭开关时仅传规则，新计划从接收当天开始');
+const quotaSource=save(fresh(),item({id:'quota-send',frequency:'weekly',quota:3}));
+const qr=Object.assign(new CheckInRecord(),{itemId:'quota-send',key:transferDate,count:2,status:'completed',name:'跑步',
+  entries:[{name:'第1次',completedAt:'2026-08-24T01:00:00Z'},{name:'第2次',completedAt:'2026-08-24T02:00:00Z'}]});
+quotaSource.checkInRecords.push(qr);
+const quotaReceived=receive(fresh(),sharePlan(quotaSource,'quota-send'));
+assert(quotaReceived.checkInRecords[0].entries.length===2 && !quotaReceived.todayTasks.length,'配额打卡保留同日多条明细且不生成普通日程');
+let badLinkRejected=false;
+try { decodeTransfer(planLink.replace('word','another-plan')); } catch { badLinkRejected=true; }
+assert(badLinkRejected,'链接中的记录必须属于收到的计划');
+
+const { batchSnapshot, mergeBatch } = load('GestureBatch');
+const sender = quotaSource.clone();
+sender.todayTasks.push(Object.assign(new Task(), { id: 'bulk-today', text: '待办' }));
+sender.futureTasks.push(Object.assign(new Task(), { id: 'bulk-future', text: '下周', dueDate: '2026-08-31' }));
+const archiveGroup = Object.assign(new HistoryEntry(), { date: '2026-08-23', tasks: [] });
+for (let n = 0; n < 146; n++) {
+  archiveGroup.tasks.push(Object.assign(new Task(), { id: 'archive-' + n, text: '历史' + n, completed: true }));
+}
+sender.history.push(archiveGroup);
+const receiver = fresh();
+receiver.todayTasks.push(Object.assign(new Task(), { id: 'bulk-today', text: '本机修改' }));
+assert(!sender.settings.sendScheduleHistory && !JSON.parse(batchSnapshot(sender)).history.length,
+  '发送历史记录默认关闭，首页投送不附归档日程');
+sender.settings.sendScheduleHistory = true;
+const snapshot = batchSnapshot(sender);
+const bulk = mergeBatch(receiver, snapshot);
+assert(bulk.data.todayTasks[0].text === '本机修改' && bulk.data.futureTasks[0].id === 'bulk-future', '批量导入保留接收端已有日程，补入未来日程');
+assert(bulk.data.history[0].date === '2026-08-23' && bulk.data.history[0].tasks.length === 146, '大量历史记录归入原始日期');
+assert(bulk.plans === 1 && bulk.periods === 1 && bulk.data.checkInRecords[0].entries.length === 2, '首页传送包含配额计划和完成明细');
+assert(mergeBatch(bulk.data, snapshot).data === bulk.data, '重复接收同一批次不重写数据');
+const corrupted = JSON.parse(snapshot);
+corrupted.future.push({id:'bad-last',text:'',dueDate:'bad'});
+let rejected = false;
+try { mergeBatch(receiver, JSON.stringify(corrupted)); } catch { rejected = true; }
+assert(rejected && !receiver.history.length && !receiver.checkIns.length, '批次末尾无效时原数据完整保留');
+sender.settings.shareCheckInProgress = false;
+const templates = mergeBatch(rulesOnly, batchSnapshot(sender)).data;
+assert(templates.checkIns.length === 1 && !templates.checkInRecords.length && templates.history[0].tasks.length === 146, '仅传规则时保留普通日程历史并省略打卡明细');
+
+assert(batchSnapshot(sender) === snapshot && mergeBatch(fresh(), batchSnapshot(sender)).periods === 1,
+  '发送端关闭开关仍发送完整配额明细，接收端独立决定是否接续');
+const legacyTemplate = decodeTransfer(planLink);
+legacyTemplate.kind = 'template'; legacyTemplate.records = undefined;
+assert(!task(importTransfer(fresh(), legacyTemplate), transferDate).completed, '旧版只给规则时接收端正常新建计划');
+const rulesBatch = mergeBatch(rulesOnly, batchSnapshot(shareSource)).data;
+assert(!task(rulesBatch, transferDate) && !task(rulesBatch, rulesOnly.currentDate).completed &&
+  !record(rulesBatch, transferDate), '批量接收关闭开关时忽略源端周期卡片、完成记录并生成本机首期');
+
+const archivePhone = shareSource.clone();
+archivePhone.settings.sendScheduleHistory = true;
+const finishedLesson = archivePhone.todayTasks.pop();
+archivePhone.history = [Object.assign(new HistoryEntry(), {date: transferDate, tasks: [finishedLesson]})];
+const archiveTablet = archivePhone.clone();
+archiveTablet.settings.shareCheckInProgress = true;
+archiveTablet.history = [];
+const replay = batchSnapshot(archivePhone);
+const restoredHistory = mergeBatch(archiveTablet, replay);
+assert(restoredHistory.tasks === 1 && restoredHistory.periods === 0 &&
+  restoredHistory.data.history[0].date === archivePhone.history[0].date &&
+  restoredHistory.data.history[0].tasks[0].id === archivePhone.history[0].tasks[0].id,
+  '接收端已有完成周期但缺归档卡片时按原日期补回');
+assert(mergeBatch(restoredHistory.data, replay).data === restoredHistory.data, '补回归档后重复接收不重复计数');
+record(archiveTablet, transferDate).status = 'ready';
+assert(!mergeBatch(archiveTablet, replay).data.history.length, '接收端已撤销的周期不因归档重传而重新完成');
+
+// 接收端曾收到过计划，只剩时间线快照；首页重传应补齐实际存在于发送端的延期卡片。
+const lessonKey = '2026-08-24';
+const lessonToday = '2026-08-27';
+const phone = next(save(fresh(), item({ name: '数学第20节', autoIncrement: true, step: 1 })), lessonToday);
+const phonePayload = batchSnapshot(phone);
+const tablet = phone.clone();
+tablet.todayTasks = tablet.todayTasks.filter(t => t.checkInKey !== lessonKey);
+record(tablet, lessonKey).progress = 35;
+const repaired = mergeBatch(tablet, phonePayload);
+const recovered = task(repaired.data, lessonKey);
+assert(repaired.tasks === 1 && recovered?.text === '数学第20节' && recovered.progress === 35 &&
+  taskDelayText(recovered, lessonToday, lessonToday) === '延期 3 天', '同周期已有记录但缺少日程时，重传恢复原日期和接收端进度');
+assert(mergeBatch(repaired.data, phonePayload).data === repaired.data, '修复后再次投送不产生重复日程');
+for (const state of ['detached', 'completed', 'ended', 'paused']) {
+  const protectedData = tablet.clone();
+  const period = record(protectedData, lessonKey);
+  if (state === 'detached') period.taskDetached = true;
+  if (state === 'completed') period.status = 'completed';
+  if (state === 'ended') protectedData.checkIns[0].endedDate = lessonToday;
+  if (state === 'paused') protectedData.checkIns[0].pauses.push({ from: lessonKey, to: lessonToday });
+  assert(!task(mergeBatch(protectedData, phonePayload).data, lessonKey), '重复接收尊重本地状态 ' + state);
+}
+
+const { encodeBackup, decodeBackup } = load('LocalBackup');
+const backupSource = sender.clone();
+backupSource.settings.sendScheduleHistory = false;
+backupSource.groups.push('阅读');
+const restoredBackup = decodeBackup(encodeBackup(backupSource));
+assert(restoredBackup.history[0].tasks.length === 146 && restoredBackup.checkInRecords[0].entries.length === 2 &&
+  restoredBackup.groups.includes('阅读') && !restoredBackup.settings.shareCheckInProgress &&
+  restoredBackup.futureTasks[0].id === 'bulk-future', '文件备份可还原完整历史、次数明细、分组、未来日程和偏好，不受投送开关影响');
+assert(decodeBackup(encodeBackup(repaired.data)).todayTasks.some(t => t.checkInKey === lessonKey && t.progress === 35),
+  '文件恢复保留延期卡片的周期标识和进度');
+for (const invalid of ['截断文件', '{}', '{"format":"planerharmony-backup","version":2}', JSON.stringify({
+  format:'planerharmony-backup',version:1,data:{...backupSource,history:[{date:transferDate,tasks:[{}]}]}
+})]) {
+  let failed = false;
+  try { decodeBackup(invalid); } catch { failed = true; }
+  assert(failed, '损坏、版本不支持或日程字段缺失时拒绝导入');
+}
 
 console.log(`打卡逻辑：${passed} 项通过。`);

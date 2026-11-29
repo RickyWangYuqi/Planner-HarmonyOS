@@ -1,5 +1,7 @@
 # 打卡分组、未来撤销与新建按钮验收
 
+> 历史验收范围：文中“本轮 / 当前 / 最终”、测试数量、截图与 HAP 哈希均指所注明的验收轮次；同名构建路径可能已被后续覆盖，不能据此证明当前 HEAD。现行说明见 [README](../README.md)。 后续增加本期进度并修正编辑刷新和二级转场，见 [最新回归](CHECKIN-EDIT-MOTION-QA.md)。
+
 日期：2026-10-27。使用本机 npm 安装的 `@deveco/deveco-cli`，通过 `scripts/deveco.ps1` 查阅 Builder 状态刷新文档、检查、构建、安装和操作手机。设备为 HUAWEI Mate 80 Pro Max，API 26 Release。
 
 ## 本轮行为

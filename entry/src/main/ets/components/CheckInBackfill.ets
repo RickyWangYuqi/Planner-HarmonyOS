@@ -1,3 +1,4 @@
+import { SheetScrollFrame } from './SheetScrollFrame';
 import { AppData } from '../model/PlanerModel';
 import { CheckInItem, CheckInRecord } from '../model/CheckInModel';
 import { isCheckInDate, previewCheckInRecord } from '../model/CheckInEngine';
@@ -344,8 +345,7 @@ export struct CheckInBackfill {
       .onClick(() => { this.pressedButton = ''; this.submit(); })
   }
 
-  build() {
-    Column() {
+  @Builder private sheetMainHeader() {
       Row({ space: 10 }) {
         HistoryBackButton({ palette: this.palette, label: '返回打卡', buttonId: 'checkin-backfill-back', onBack: () => this.onBack() })
         Column({ space: 4 }) {
@@ -353,17 +353,25 @@ export struct CheckInBackfill {
           Text(this.item()?.name || '打卡计划').fontSize(12).fontColor(this.palette.textSoft).width('100%').maxLines(2)
         }.layoutWeight(1)
       }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 })
-      Divider().color(this.palette.border).opacity(0.6)
+  }
+
+  @Builder private sheetMainScroll(topInset: () => number) {
       Stack({ alignContent: Alignment.Bottom }) {
         Scroll(this.scroller) {
           Column({ space: 18 }) {
             MaterialSection({ palette: this.palette, viewportId: 'checkin-backfill-scroll', content: () => { this.calendarSection(); } }).width('100%')
             MaterialSection({ palette: this.palette, viewportId: 'checkin-backfill-scroll', content: () => { this.nameSection(); } }).width('100%')
-          }.width('100%').padding({ left: 16, right: 16, top: 18, bottom: 40 }).constraintSize({ maxWidth: 680 }).clip(false)
+          }.width('100%').padding({ left: 16, right: 16, top: topInset() + 18, bottom: 40 }).constraintSize({ maxWidth: 680 }).clip(false)
         }.id('checkin-backfill-scroll').width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
           .onAreaChange(() => this.viewportChanged()).onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
         this.bottomFade()
       }.width('100%').layoutWeight(1).blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
+  }
+
+  build() {
+    Column() {
+      SheetScrollFrame({ palette: this.palette, viewportId: 'checkin-backfill-scroll',
+        header: () => { this.sheetMainHeader(); }, content: (topInset: () => number) => { this.sheetMainScroll(topInset); } }).width('100%').layoutWeight(1)
       Column({ space: 8 }) {
         if (this.error) Text(this.error).id('checkin-backfill-error').fontSize(13).fontColor(this.palette.danger).width('100%')
         if (this.notice) Text(this.notice).id('checkin-backfill-success').fontSize(13).fontColor(this.palette.success).width('100%')

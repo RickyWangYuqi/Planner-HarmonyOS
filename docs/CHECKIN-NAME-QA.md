@@ -1,5 +1,7 @@
 # 打卡名称递增与永久删除验收
 
+> 历史验收范围：文中“本轮 / 当前 / 最终”、测试数量、截图与 HAP 哈希均指所注明的验收轮次；同名构建路径可能已被后续覆盖，不能据此证明当前 HEAD。现行说明见 [README](../README.md)。 后续已取消逐期确认和独立完成页，并新增分组与本期进度；见 [原位操作](CHECKIN-REFINEMENT-QA.md)、[分组](CHECKIN-GROUP-UNDO-QA.md)、[最新编辑修复](CHECKIN-EDIT-MOTION-QA.md)。
+
 日期：2026-10-27。设备：HUAWEI Mate 80 Pro Max，API 26 Release，1320×2848。此前首次打卡功能的流程与自然跨日证据保留在 [上一轮记录](CHECKIN-QA.md)；本文件记录本轮七项反馈对应的修订。
 
 ## 本轮行为

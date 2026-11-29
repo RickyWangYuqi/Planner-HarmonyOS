@@ -21,6 +21,41 @@ export struct TaskCardView {
   onToggle: () => void = (): void => {};
   onEdit: () => void = (): void => {};
 
+  private delayLabel(): string {
+    return taskDelayText(this.task, this.viewedDate || this.realDate, this.realDate);
+  }
+
+  private showProgress(): boolean {
+    return !this.task.completed && (this.task.progress !== null || this.showDefaultProgress);
+  }
+
+  // 日期、延期提示与进度条共用同一行并允许换行：未来日程的日期和进度并排，
+  // 延期提示也不再单独占一行把进度条压到卡片底部。
+  @Builder
+  private dateChip() {
+    Text(formatRange(this.task.startDate, this.task.dueDate)).fontSize(11).fontColor(this.palette.accent)
+      .padding({ left: 7, right: 7, top: 3, bottom: 3 }).backgroundColor(this.palette.accentSoft).borderRadius(6)
+      .margin({ right: 8, top: 2, bottom: 2 })
+  }
+
+  @Builder
+  private delayChip() {
+    Text(this.delayLabel()).fontSize(11).fontWeight(FontWeight.Medium)
+      .fontColor(this.delayLabel().startsWith('预计') ? this.palette.accent : this.palette.danger)
+      .padding({ left: 7, right: 7, top: 3, bottom: 3 }).borderRadius(7)
+      .backgroundColor(this.delayLabel().startsWith('预计') ? this.palette.accentSoft : this.palette.dangerSoft)
+      .margin({ right: 8, top: 2, bottom: 2 }).id('task-delay-' + this.task.id)
+  }
+
+  @Builder
+  private progressChip() {
+    Row({ space: 6 }) {
+      Progress({ value: this.task.progress === null ? 0 : this.task.progress, total: 100, type: ProgressType.Linear })
+        .width(65).color(this.palette.accent).backgroundColor(this.palette.border).style({ strokeWidth: 4 })
+      Text((this.task.progress || 0).toString() + '%').fontSize(11).fontColor(this.palette.textSoft)
+    }.margin({ right: 8, top: 2, bottom: 2 })
+  }
+
   build() {
     Row({ space: 4 }) {
       Button({ type: ButtonType.Normal }) {
@@ -46,23 +81,18 @@ export struct TaskCardView {
           .decoration({ type: this.task.completed ? TextDecorationType.LineThrough : TextDecorationType.None })
           .width('100%').draggable(false)
         // 当日日程可能保留隐藏时间区间，是否显示日期须由所属分区明确传入。
-        if (this.showDates && this.task.dueDate) {
-          Text(formatRange(this.task.startDate, this.task.dueDate)).fontSize(11).fontColor(this.palette.accent)
-            .padding({ left: 7, right: 7, top: 3, bottom: 3 }).backgroundColor(this.palette.accentSoft).borderRadius(6)
-        }
-        if (taskDelayText(this.task, this.viewedDate || this.realDate, this.realDate)) {
-          Text(taskDelayText(this.task, this.viewedDate || this.realDate, this.realDate))
-            .fontSize(11).fontWeight(FontWeight.Medium)
-            .fontColor(taskDelayText(this.task, this.viewedDate || this.realDate, this.realDate).startsWith('预计') ? this.palette.accent : this.palette.danger)
-            .padding({ left: 7, right: 7, top: 3, bottom: 3 }).borderRadius(7)
-            .backgroundColor(taskDelayText(this.task, this.viewedDate || this.realDate, this.realDate).startsWith('预计') ? this.palette.accentSoft : this.palette.dangerSoft).id('task-delay-' + this.task.id)
-        }
-        if (!this.task.completed && (this.task.progress !== null || this.showDefaultProgress)) {
-          Row({ space: 6 }) {
-            Progress({ value: this.task.progress === null ? 0 : this.task.progress, total: 100, type: ProgressType.Linear })
-              .width(65).color(this.palette.accent).backgroundColor(this.palette.border).style({ strokeWidth: 4 })
-            Text((this.task.progress || 0).toString() + '%').fontSize(11).fontColor(this.palette.textSoft)
-          }
+        if ((this.showDates && !!this.task.dueDate) || this.delayLabel().length > 0 || this.showProgress()) {
+          Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+            if (this.showDates && !!this.task.dueDate) {
+              this.dateChip()
+            }
+            if (this.delayLabel().length > 0) {
+              this.delayChip()
+            }
+            if (this.showProgress()) {
+              this.progressChip()
+            }
+          }.width('100%')
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start).padding({ left: 3 })
       Row() {

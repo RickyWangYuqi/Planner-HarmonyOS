@@ -58,6 +58,9 @@ export class HistoryEntry {
 export class Settings {
   alwaysOnTop: boolean = false;
   autoHideFullscreen: boolean = false;
+  // 沿用持久化键，开关仅在本机接收打卡时生效。
+  shareCheckInProgress: boolean = true;
+  sendScheduleHistory: boolean = false;
   autoNumber: boolean = true;
   shrinkOnBlur: boolean = false;
   themeMode: string = 'system';
@@ -79,6 +82,8 @@ export class Settings {
     if (!source) return settings;
     settings.alwaysOnTop = source.alwaysOnTop === true;
     settings.autoHideFullscreen = source.autoHideFullscreen === true;
+    settings.sendScheduleHistory = source.sendScheduleHistory === true;
+    settings.shareCheckInProgress = source.shareCheckInProgress !== false;
     settings.autoNumber = source.autoNumber !== false;
     settings.shrinkOnBlur = source.shrinkOnBlur === true;
     settings.themeMode = ['light', 'dark', 'system'].includes(source.themeMode) ? source.themeMode : 'system';
@@ -149,7 +154,9 @@ export class AppAction {
   target: string = 'today';
   settings?: Settings;
   data?: AppData;
+  importedTask?: Task;
   checkIn?: CheckInItem;
+  quotaPinned?: boolean;
   rangeStart?: number;
   rangeEnd?: number;
   notes?: string;

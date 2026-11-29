@@ -50,7 +50,7 @@ function load(name) {
   return module.exports;
 }
 const { Materials, EditorSectionModifier, PlanerControlModifier, PlanerTabsModifier } = load('Appearance');
-const { Palette } = load('Theme');
+const { Palette, paletteFor } = load('Theme');
 const palette = new Palette();
 function node() {
   const values = {};
@@ -60,9 +60,9 @@ function node() {
   } });
   return { values, calls, proxy };
 }
-function control(selected = false, danger = false, active = true, outline) {
+function control(selected = false, danger = false, active = true, outline, compact = false, onPanel = false, theme = palette) {
   const result = node();
-  new PlanerControlModifier(palette, selected, danger, active, outline).applyNormalAttribute(result.proxy);
+  new PlanerControlModifier(theme, selected, danger, active, outline, compact, onPanel).applyNormalAttribute(result.proxy);
   return result;
 }
 let passed = 0;
@@ -72,6 +72,22 @@ assert(Materials.supported(), '高档设备继续使用系统沉浸材质');
 assert(Materials.adaptiveTint('#00000000') === '#00000000', '高档保留通透赋色');
 const high = control();
 assert(high.values.systemMaterial.options.materialColor === '#00000000', '普通按钮高档继续采样背景');
+const panelLight = control(false, false, true, undefined, true, true);
+assert(panelLight.values.systemMaterial === high.values.systemMaterial &&
+  panelLight.values.systemMaterial.options.materialColor === '#00000000' && panelLight.values.border === undefined &&
+  panelLight.values.backgroundColor === 'transparent' && panelLight.values.systemMaterial.options.lightEffect &&
+  panelLight.values.systemMaterial.options.applyShadow === false && panelLight.values.shadow.fill === false &&
+  panelLight.values.shadow.radius === 4 && panelLight.values.shadow.offsetY === 1,
+  '白卡小按钮与添加按钮共用透明材质和原生高光，不加深底色或另画描边，阴影范围保持紧凑');
+const panelDark = control(false, false, true, undefined, true, true, paletteFor('ink', true));
+const normalDark = control(false, false, true, undefined, true, false, paletteFor('ink', true));
+assert(panelDark.values.systemMaterial === high.values.systemMaterial &&
+  JSON.stringify(panelDark.values.shadow) === JSON.stringify(normalDark.values.shadow) &&
+  control(false, false, true, undefined, true, true).values.systemMaterial === high.values.systemMaterial,
+  '白卡深浅色切换仍复用透明材质，深色投影保持原样且不残留灰色缓存');
+assert(control(true, false, true, undefined, true, true).values.systemMaterial === control(true).values.systemMaterial &&
+  control(false, true, true, undefined, true, true).values.systemMaterial === control(false, true).values.systemMaterial,
+  '白卡上下文不覆盖强调态与危险态原有材质赋色');
 assert(Materials.toolbar(palette).options.materialColor === '#122e7cf6', '高档底栏保留轻主题色');
 assert(Materials.button(palette).options.materialColor === 'transparent', '历史返回按钮高档保留通透材质');
 const highSheet = Materials.sheetMaterial(palette);
@@ -84,9 +100,16 @@ assert(group.values.border.width === 0 && group.values.border.radius === 12 && g
 assert(group.values.systemMaterial.options.materialColor === '#2A2e7cf6', '选中标签用主题淡染表达状态');
 const nativeSection = node();
 new EditorSectionModifier(palette).applyNormalAttribute(nativeSection.proxy);
-assert(nativeSection.values.systemMaterial.options.applyShadow === false &&
-  highSheet.options.applyShadow === true && high.values.systemMaterial.options.applyShadow === true,
-  '只关闭动态分区的材质阴影，半模态与按钮仍保留系统阴影');
+const compact = control(false, false, true, undefined, true);
+const inactive = control(false, false, false);
+assert(nativeSection.values.systemMaterial.options.applyShadow === false && highSheet.options.applyShadow === true &&
+  high.values.systemMaterial.options.applyShadow === false && Materials.button(palette).options.applyShadow === false &&
+  high.values.systemMaterial.options.interactive === true && high.values.shadow.fill === false &&
+  compact.values.shadow.fill === false && compact.values.shadow.radius < high.values.shadow.radius &&
+  compact.values.shadow.offsetY < high.values.shadow.offsetY &&
+  parseInt(compact.values.shadow.color.slice(1, 3), 16) < parseInt(high.values.shadow.color.slice(1, 3), 16) &&
+  inactive.values.shadow.radius === 0,
+  '按钮保留材质交互并采用单层轻影，小按钮投影更小更淡，非材质按钮清除阴影');
 assert(nativeSection.values.shadow?.radius === 0 && Materials.sectionShadow(palette).fill === false &&
   nativeSection.calls.indexOf('shadow') > nativeSection.calls.indexOf('systemMaterial'),
   '清除原生标题内部阴影，独立投影不填黑透明材质内部');
@@ -104,7 +127,8 @@ assert(lowSection.values.systemMaterial.options.materialColor === undefined &&
 assert([Materials.toolbar(palette), Materials.dialog(palette), Materials.button(palette), Materials.sheetMaterial(palette)]
   .every(item => item.options.materialColor === undefined), '底栏、确认框、返回按钮和半模态低档都由系统提供默认底色');
 const low = control();
-assert(low.values.systemMaterial.options.materialColor === undefined && low.values.systemMaterial !== high.values.systemMaterial,
+assert(low.values.systemMaterial.options.materialColor === undefined && low.values.systemMaterial !== high.values.systemMaterial &&
+  control(false, false, true, undefined, true, true).values.systemMaterial.options.materialColor === undefined,
   '低档默认材质与高档透明材质分别缓存');
 assert(control(true).values.systemMaterial.options.materialColor === undefined &&
   control(false, true).values.systemMaterial.options.materialColor === undefined, '强调和危险按钮低档同样不覆盖系统默认背板');
@@ -187,7 +211,7 @@ assert(fallbackSection.values.systemMaterial === empty && fallbackSection.values
   fallbackSection.values.shadow?.fill === false, '不支持材质时保留可读分区底色与同一套普通阴影');
 
 const fallback = control(true, false, true, 'dashed');
-assert(fallback.values.systemMaterial === empty && fallback.values.backgroundColor === '#80dce9ff', '真正不支持时继续采用现有可读轻色回退');
+assert(fallback.values.systemMaterial === empty && fallback.values.backgroundColor === '#80dce9ff' && fallback.values.shadow.radius === 0, '真正不支持时继续采用现有可读轻色回退');
 assert(fallback.values.border.width === 1 && fallback.values.border.radius === 12 && fallback.values.border.style === 'dashed',
   '回退轮廓只画在真实按钮上，保持相同尺寸与圆角');
 capable = true; state = 2;
@@ -258,4 +282,18 @@ assert(invalidated.join(',') === 'task-visible', '关闭打卡表单后，已排
 refresh.unregister('task-visible');
 refresh.request(refreshContext);
 assert(frames.length === 0, '全部分区退出后停止提交刷新帧');
+api26 = true; capable = true; state = 1; failInfo = false; failLevel = false; level = 0;
+const toastOptions = Materials.toast({ message: '已保存', duration: 2200 });
+assert(toastOptions.systemMaterial.options.style === uiMaterial.ImmersiveStyle.ULTRA_THIN && toastOptions.systemMaterial.options.materialColor === 'transparent', '高档toast统一为超薄透明赋色');
+assert(toastOptions.message === '已保存' && toastOptions.duration === 2200 && !('backgroundColor' in toastOptions) && !('backgroundBlurStyle' in toastOptions), 'toast保留内容时长，不混入额外底色或模糊');
+level = 1;
+assert(Materials.toast({message:'中档'}).systemMaterial.options.style === uiMaterial.ImmersiveStyle.ULTRA_THIN, '中档toast同样使用最薄样式');
+level = 2;
+assert(Materials.toast({message:'低档'}).systemMaterial.options.materialColor === undefined, '低档toast保留系统背板，不被透明赋色覆盖');
+capable = false;
+assert(!('systemMaterial' in Materials.toast({message:'不支持'})), '不支持材质时toast使用系统回退');
+capable = true; state = 2;
+assert(!('systemMaterial' in Materials.toast({message:'已关闭'})), '关闭系统材质时不强制开启toast材质');
+state = 1; api26 = false;
+assert(!('systemMaterial' in Materials.toast({message:'旧系统'})), '旧API不调用toast新材质属性');
 console.log(`Materials regression: ${passed} assertions passed.`);

@@ -1,20 +1,32 @@
+import { WeeklyOverview } from './WeeklyOverview';
+import { HistoryBackButton } from './HistoryBackButton';
+import { ScrollHeaderMotion } from '../theme/ScrollHeaderMotion';
 import { ResponsiveLayout } from '../theme/ResponsiveLayout';
 import { HdsNavigation, HdsNavigationTitleMode, HdsNavigationTitleBarStyle, ScrollEffectType, hdsMaterial } from '@kit.UIDesignKit';
 import { AppAction, AppData, HistoryEntry, Settings } from '../model/PlanerModel';
+import { CheckInItem } from '../model/CheckInModel';
 import { Palette, paletteFor } from '../theme/Theme';
-import { Materials } from '../theme/Appearance';
+import { MaterialButtonScope } from './MaterialButtonScope';
+import { Materials, Motion, PlanerControlModifier } from '../theme/Appearance';
 import { PlanerIcon } from './PlanerIcon';
 import { ThemeModePicker } from './ThemeModePicker';
 
 @Component
 export struct SettingsView {
+  @State private headerMotion: ScrollHeaderMotion = new ScrollHeaderMotion();
   @StorageProp('planerSafeTop') safeTop: number = 0;
   @Prop windowWidth: number = 0;
   @Prop data: AppData = new AppData();
   @Prop palette: Palette = new Palette();
+  @Prop active: boolean = false;
+  @Prop section: string = '';
+  onSection: (section: string) => void = () => {};
   scroller: Scroller = new Scroller();
   onAction: (action: AppAction) => void = (_action: AppAction): void => {};
+  onOpenBackup: () => void = () => {};
+  onBackup: (restore: boolean) => void = () => {};
   onHistory: () => void = (): void => {};
+  onCheckInHistory: () => void = (): void => {};
   onTutorial: () => void = (): void => {};
   private presets: string[] = ['seasalt', 'forest', 'sunset', 'ink'];
   private rows: number[] = [0, 1];
@@ -27,6 +39,8 @@ export struct SettingsView {
   }
   private toggleValue(key: string): boolean {
     if (key === 'retainCompletedFutureUntilDue') return this.data.settings.retainCompletedFutureUntilDue;
+    if (key === 'sendScheduleHistory') return this.data.settings.sendScheduleHistory;
+    if (key === 'shareCheckInProgress') return this.data.settings.shareCheckInProgress;
     if (key === 'autoNumber') return this.data.settings.autoNumber;
     if (key === 'progressDefaultZero') return this.data.settings.progressDefaultZero;
     if (key === 'autoScrollNextOnComplete') return this.data.settings.autoScrollNextOnComplete;
@@ -36,6 +50,8 @@ export struct SettingsView {
   private updateToggle(key: string, value: boolean): void {
     if (this.toggleValue(key) === value) return;
     const settings = Settings.copy(this.data.settings);
+    if (key === 'sendScheduleHistory') settings.sendScheduleHistory = value;
+    if (key === 'shareCheckInProgress') settings.shareCheckInProgress = value;
     if (key === 'autoNumber') settings.autoNumber = value;
     if (key === 'progressDefaultZero') settings.progressDefaultZero = value;
     if (key === 'autoScrollNextOnComplete') settings.autoScrollNextOnComplete = value;
@@ -123,6 +139,13 @@ export struct SettingsView {
   @Builder
   private displaySettings() {
     Column({ space: 14 }) {
+        this.heading('隔空传送')
+        Column() {
+          this.toggleRow('sendScheduleHistory', '发送历史记录', '从首页隔空传送时，附上本机已归档的历史日程。')
+          Divider().color(this.palette.border)
+          this.toggleRow('shareCheckInProgress', '接受时携带进度', '开启后，本机接续收到的打卡进度；关闭后，仅接受计划规则。')
+        }.padding(16).width('100%').borderRadius(16)
+          .backgroundColor(Materials.fallback(this.palette)).backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: Materials.mode(this.palette) })
         this.heading('日程显示设置')
         Column({ space: 6 }) {
           this.toggleRow('autoNumber', '自动编号', '当日与未来日程各自从 1 开始编号')
@@ -160,23 +183,83 @@ export struct SettingsView {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private endedCheckInCount(): number {
+    return this.data.checkIns.filter((item: CheckInItem): boolean => !!item.endedDate).length;
+  }
+
+  private historyDescription(id: string): string {
+    if (id === 'backup-center') return '保存或恢复本地 JSON 备份';
+    if (id === 'personal-display') return '显示、分组与归档';
+    if (id === 'personal-theme') return (this.data.settings.themeMode === 'dark' ? '深色' : (this.data.settings.themeMode === 'light' ? '浅色' : '跟随系统')) + ' · ' + this.presetName(this.data.settings.colorPreset);
+    if (id === 'settings-checkin-history') {
+      const count = this.endedCheckInCount();
+      return count > 0 ? `已结束 ${count} 个计划，支持恢复或删除` : '暂无已结束的打卡';
+    }
+    const count = this.historyCount();
+    return count > 0 ? `共 ${count} 条记录，支持恢复或删除` : '暂无历史记录';
+  }
+
+  @Builder
+  private historyRow(icon: string, title: string, id: string, tap: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        PlanerIcon({ icon: icon, color: this.palette.accent, iconSize: 25 })
+        Column({ space: 4 }) {
+          Text(title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette.text)
+          // 在Text更新闭包中读取@Prop，不能把动态计数预先拼成Builder按值字符串。
+          Text(this.historyDescription(id)).fontSize(12).fontColor(this.palette.textSoft)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        PlanerIcon({ icon: 'right', color: this.palette.textFaint, iconSize: 18 })
+      }.width('100%')
+    }.padding(16).width('100%').borderRadius(16)
+      .backgroundColor(Materials.fallback(this.palette)).backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: Materials.mode(this.palette) })
+      .onClick(() => tap()).id(id)
+  }
+
+  @Builder
+  private backupPickerButton(restore: boolean) {
+    Button({ type: ButtonType.Normal, stateEffect: false }) {
+      Text(restore ? '选择备份文件…' : '选择保存位置…')
+        .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette.accent)
+    }.width('100%').height(46).padding({ left: 12, right: 12 }).borderRadius(14)
+      .attributeModifier(new PlanerControlModifier(this.palette, true))
+      .accessibilityText(restore ? '选择备份文件' : '选择保存位置')
+      .id(restore ? 'backup-import' : 'backup-export').onClick(() => this.onBackup(restore))
+  }
+
+  @Builder
+  private backupAction(restore: boolean) {
+    Column({ space: 18 }) {
+      Row({ space: 12 }) {
+        Stack() {
+          if (restore) {
+            SymbolGlyph($r('sys.symbol.doc')).fontSize(23).fontColor([this.palette.accent])
+          } else {
+            PlanerIcon({ icon: 'group', color: this.palette.accent, iconSize: 24 })
+          }
+        }.width(44).height(44).borderRadius(14).backgroundColor(this.palette.accentSoft)
+        Text(restore ? '导入数据' : '导出数据').fontSize(19).fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.text).layoutWeight(1)
+      }.width('100%')
+      Text(restore ? '从本地备份恢复。确认后将替换本机数据。' : '将日程、打卡、分组和偏好保存为 JSON 备份。')
+        .fontSize(14).lineHeight(22).fontColor(this.palette.textSoft)
+      MaterialButtonScope({ palette: this.palette, controlHeight: 46, radius: 14,
+        content: () => { this.backupPickerButton(restore); } }).width('100%').height(46)
+    }.alignItems(HorizontalAlign.Start).padding(20).width('100%').borderRadius(22)
+      .backgroundColor(this.palette.panel)
+  }
+
   @Builder
   private historySettings() {
     Column({ space: 14 }) {
         this.heading('数据与历史')
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 12 }) {
-            PlanerIcon({ icon: 'history', color: this.palette.accent, iconSize: 25 })
-            Column({ space: 4 }) {
-              Text('历史日程').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette.text)
-              Text(this.historyCount() > 0 ? `共 ${this.historyCount()} 条记录，支持恢复或删除` : '暂无历史记录')
-                .fontSize(12).fontColor(this.palette.textSoft)
-            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            PlanerIcon({ icon: 'right', color: this.palette.textFaint, iconSize: 18 })
-          }.width('100%')
-        }.padding(16).width('100%').borderRadius(16)
-          .backgroundColor(Materials.fallback(this.palette)).backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: Materials.mode(this.palette) })
-          .onClick(() => this.onHistory()).id('settings-history')
+        Column({ space: 10 }) {
+          this.historyRow('history', '历史日程',
+            'settings-history', () => this.onHistory())
+          this.historyRow('archive', '历史打卡',
+            'settings-checkin-history', () => this.onCheckInHistory())
+          this.historyRow('group', '数据导出与导入', 'backup-center', () => this.onOpenBackup())
+        }.width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -199,37 +282,59 @@ export struct SettingsView {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  @Builder
+  private fixedHeader() {
+    Row({ space: 10 }) {
+      if (this.section) {
+        HistoryBackButton({ palette: this.palette, label: '返回我的', buttonId: 'preferences-back', onBack: () => this.onSection('') })
+      }
+      Column() {
+      Text(this.section || '我的').id('settings-title').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.palette.text)
+        .scale({ x: this.headerMotion.titleScale(), y: this.headerMotion.titleScale(), centerX: 0 })
+        .translate({ y: this.headerMotion.translateY() })
+      }.alignItems(HorizontalAlign.Start).clip(false)
+        .scale({ x: this.headerMotion.minimumScale, y: this.headerMotion.minimumScale, centerX: 0 })
+    }.width('100%').height(56).padding({ left: ResponsiveLayout.gutter(this.windowWidth), right: ResponsiveLayout.gutter(this.windowWidth) }).clip(false)
+  }
+
   build() {
     HdsNavigation() {
       Scroll(this.scroller) {
       Column({ space: 14 }) {
 
-        if (ResponsiveLayout.wide(this.windowWidth)) {
-          Row({ space: 24 }) {
-            Column({ space: 22 }) {
-              this.displaySettings()
-              this.historySettings()
-            }.layoutWeight(1)
-            Column({ space: 22 }) {
-              this.appearanceSettings()
-              this.helpSettings()
-            }.layoutWeight(1)
-          }.width('100%').alignItems(VerticalAlign.Top).id('wide-settings-columns')
-        } else {
+        if (this.section === '数据导出与导入') {
+          GridRow({ columns: this.windowWidth >= 720 ? 2 : 1, gutter: { x: 16, y: 16 } }) {
+            GridCol() { this.backupAction(false) }
+            GridCol() { this.backupAction(true) }
+          }.width('100%')
+        } else if (this.section === '日程偏好') {
           this.displaySettings()
+        } else if (this.section === '外观主题') {
           this.appearanceSettings()
+        } else {
+          WeeklyOverview({ data: this.data, active: this.active, palette: this.palette })
           this.historySettings()
+          Column({ space: 10 }) {
+            this.heading('偏好')
+            this.historyRow('settings', '日程偏好', 'personal-display', () => this.onSection('日程偏好'))
+            this.historyRow('widget', '外观主题', 'personal-theme', () => this.onSection('外观主题'))
+          }.width('100%')
           this.helpSettings()
         }
-        Text($r('app.string.local_save_brand')).fontSize(12).fontColor(this.palette.textFaint)
-          .textAlign(TextAlign.Center).width('100%').margin({ top: 10 })
       }.padding({ left: ResponsiveLayout.gutter(this.windowWidth), right: ResponsiveLayout.gutter(this.windowWidth), top: this.safeTop + 56, bottom: 100 }).width('100%')
         .constraintSize({ maxWidth: 1184 })
+        .onAreaChange((_old: Area, area: Area) => { this.headerMotion.setContent(Number(area.height)); this.headerMotion.read(this.scroller); })
     }.id('settings-scroll').width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).backgroundColor(Color.Transparent).clip(false)
+        .onAreaChange((_old: Area, area: Area) => { this.headerMotion.setViewport(Number(area.height)); this.headerMotion.read(this.scroller); })
+        .onTouch((event: TouchEvent) => this.headerMotion.touch(event.type))
+        .onWillScroll((_x: number, _y: number, _state: ScrollState, source: ScrollSource) => { this.headerMotion.source(source); })
+        .onDidScroll(() => { this.headerMotion.read(this.scroller, this.getUIContext(), Motion.titleMinimum()); })
+        .onScrollStop(() => this.headerMotion.stop())
+        .onDisAppear(() => this.headerMotion.disappear())
+        .onVisibleAreaChange([0], (visible: boolean) => { if (!visible) this.headerMotion.disappear(); })
     }.width('100%').height('100%').backgroundColor(Color.Transparent)
       .mode(NavigationMode.Stack).hideBackButton(true).hideToolBar(true)
-      .bindToScrollable([this.scroller])
       .titleBar({
         // 全屏内容穿过状态栏，固定标题由 HDS 主动避让系统安全区。
         avoidLayoutSafeArea: true,
@@ -240,15 +345,14 @@ export struct SettingsView {
             materialType: hdsMaterial.MaterialType.ADAPTIVE,
             materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
           },
+          // 固定的原生渐变独立于列表的滑动状态，滚动回调仅驱动标题动效。
           scrollEffectOpts: {
-            enableScrollEffect: true,
-            // 使用系统默认的 0–8vp 阈值，兼容设备端对 LengthMetrics 的解析差异。
+            enableScrollEffect: false,
             scrollEffectType: ScrollEffectType.GRADIENT_BLUR
           },
-          originalStyle: this.headerStyle(),
-          scrollEffectStyle: this.headerStyle()
+          originalStyle: this.headerStyle()
         },
-        content: { title: { mainTitle: '设置', mainTitleId: 'settings-title' } }
+        content: { title: { mainTitle: '' }, stackBuilder: () => { this.fixedHeader(); } }
       }).withTheme({ enableThemeColorMode: true })
       // 紧凑标题为 56vp；首节不再叠加额外 16vp 空白。
       .titleMode(HdsNavigationTitleMode.MINI)

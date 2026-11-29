@@ -262,14 +262,14 @@ assert(!press.pressedButton && press.selectedDate === '2026-10-26', '真实日�
 press.pressedButton = 'submit'; press.aboutToDisappear();
 assert(!press.pressedButton, '离开补卡页清除残留按压反馈');
 assert(!source.includes('calendarShown') && builder('calendarSection').includes('this.visibleRows(calendarMonth)'), '补卡专属日历始终展开并渲染完整月份');
-assert((source.match(/viewportId: 'checkin-backfill-scroll'/g) || []).length === 2 && source.includes(".id('checkin-backfill-scroll')"), '两个圆角材质区绑定补卡页自己的滚动视口');
+assert((builder('sheetMainScroll').match(/MaterialSection\(\{ palette: this.palette, viewportId: 'checkin-backfill-scroll'/g) || []).length === 2 && source.includes(".id('checkin-backfill-scroll')"), '两个圆角材质区绑定补卡页自己的滚动视口');
 assert(source.includes("label: '返回打卡', buttonId: 'checkin-backfill-back'") && source.includes(".id('checkin-backfill-name')"), '补卡返回按钮与输入框具有独立标识');
 assert(!source.includes('核对这一天') && !source.includes('已填入本期') && !source.includes('补卡不改变当前进度'), '选日期后不再显示核对、已填入或不改变进度的提示');
 assert(builder('bottomFade').includes('.blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)') && !builder('bottomFade').includes('this.palette'), '渐隐只使用透明度混合，不新增主题色背景');
 const buildSource = source.slice(source.indexOf('  build() {'));
-assert(buildSource.indexOf('this.bottomFade()') < buildSource.indexOf('BlendMode.SRC_OVER') &&
-  buildSource.indexOf('BlendMode.SRC_OVER') < buildSource.indexOf("if (this.error)"), '固定错误提示处于滚动渐隐合成作用域之外');
-assert((buildSource.match(/Divider\(\)/g) || []).length === 1 && buildSource.includes('bottom: 40'), '底栏移除硬切分割线并为末尾内容保留足够渐隐留白');
+assert(builder('sheetMainScroll').indexOf('this.bottomFade()') < builder('sheetMainScroll').indexOf('BlendMode.SRC_OVER') &&
+  buildSource.indexOf('SheetScrollFrame(') < buildSource.indexOf("if (this.error)"), '固定错误提示处于滚动渐隐合成作用域之外');
+assert(!buildSource.includes('Divider()') && builder('sheetMainScroll').includes('bottom: 40'), '底栏移除硬切分割线并为末尾内容保留足够渐隐留白');
 
 const advance = create(fixture({ autoIncrement: true, rangeUpdatedFor: '2026-10-27' }));
 const beforePreview = JSON.stringify(advance.data);

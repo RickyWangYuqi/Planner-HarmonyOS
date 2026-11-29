@@ -1,8 +1,10 @@
+import { SheetScrollFrame } from './SheetScrollFrame';
+import { ScrollHeaderMotion } from '../theme/ScrollHeaderMotion';
 import { window, display, FrameCallback } from '@kit.ArkUI';
 import { HdsNavigation, HdsNavigationTitleMode, HdsNavigationTitleBarStyle, ScrollEffectType, hdsMaterial } from '@kit.UIDesignKit';
 import { AppAction, AppData } from '../model/PlanerModel';
-import { CheckInItem, CheckInRecord, CheckInStats } from '../model/CheckInModel';
-import { checkInStats, checkInTimeline, checkInFutureTimeline, previewCheckInRecord, isCheckInDate, validateCheckInAction } from '../model/CheckInEngine';
+import { CheckInItem, CheckInRecord, CheckInStats, CheckInQuotaStatus, CheckInQuotaWindow, CheckInEntry } from '../model/CheckInModel';
+import { checkInStats, checkInTimeline, checkInFutureTimeline, previewCheckInRecord, isCheckInDate, validateCheckInAction, quotaStatus, quotaTodayCount, checkInQuotaTimeline, checkInQuotaStats, isQuotaItem, quotaWindowStart } from '../model/CheckInEngine';
 import { realDateOf, addDays } from '../model/PlanerEngine';
 import { Palette } from '../theme/Theme';
 import { Materials, Motion, PlanerControlModifier, ButtonFeedback } from '../theme/Appearance';
@@ -27,19 +29,23 @@ class CheckInFocusFrame extends FrameCallback {
 
 @Component
 export struct CheckInView {
+  @State private headerMotion: ScrollHeaderMotion = new ScrollHeaderMotion();
   @StorageProp('planerSafeTop') safeTop: number = 0;
   @Prop @Watch('dataChanged') data: AppData = new AppData();
   @Prop palette: Palette = new Palette();
   @Prop windowWidth: number = 0;
   @Prop safeBottom: number = 0;
   @Prop requestedItemId: string = '';
+  // 从主页某条日程进入时携带该期的 key，编辑进度只作用于这一期。
+  @Prop requestedKey: string = '';
   @Prop @Watch('openRequestedItem') requestRevision: number = 0;
   @Prop saveError: string = '';
   onAction: (action: AppAction) => void = (): void => {};
+  onSharePlan: (id: string) => void = () => {};
   onRetrySave: () => void = (): void => {};
   onSheetChange: (shown: boolean) => void = (): void => {};
   @State @Watch('sheetChanged') private sheetShown: boolean = false;
-  @State private modal: string = 'detail';
+  @State @Watch('shareSelection') private modal: string = 'detail';
   @State private modalProgress: number = 0;
   @State private modalTravel: number = 360;
   @State private navigationMoving: boolean = false;
@@ -64,6 +70,8 @@ export struct CheckInView {
   @State @Watch('refreshSelectedDerived') private futureLimit: number = 30;
   @State private listViewportWidth: number = 0;
   private sheetActive: boolean = false;
+  private progressKey: string = '';
+  private readonly weekOrder: number[] = [1, 2, 3, 4, 5, 6, 0];
   private sheetWindow: window.Window | undefined = undefined;
   private keyboardObserverVersion: number = 0;
   private keyboardHeightPx: number = 0;
@@ -86,8 +94,12 @@ export struct CheckInView {
   };
 
   aboutToAppear(): void { this.dataChanged(); if (this.requestedItemId) this.openRequestedItem(); }
-  aboutToDisappear(): void { this.cancelNavigation(); this.stopKeyboardObserver(); this.onSheetChange(false); }
+  aboutToDisappear(): void { this.cancelNavigation(); this.stopKeyboardObserver(); this.onSheetChange(false); this.onSharePlan(''); }
+  private shareSelection(): void {
+    this.onSharePlan(this.sheetShown && this.modal === 'detail' ? this.selectedId : '');
+  }
   private sheetChanged(): void {
+    this.shareSelection();
     this.pressedButton = '';
     if (!this.sheetShown) this.cancelNavigation();
     this.onSheetChange(this.sheetShown);
@@ -100,6 +112,7 @@ export struct CheckInView {
   }
 
   private refreshSelectedDerived(): void {
+    this.shareSelection();
     this.selectedStats = this.selectedId ? checkInStats(this.data, this.selectedId) : new CheckInStats();
     this.selectedTimeline = this.selectedId ? checkInTimeline(this.data, this.selectedId, this.timelineLimit) : [];
     this.selectedFutureTimeline = this.selectedId ? checkInFutureTimeline(this.data, this.selectedId, this.futureLimit) : [];
@@ -284,6 +297,14 @@ export struct CheckInView {
     }, 320);
   }
 
+  private sheetVisibleTop(viewportId: string, fallback: number): number {
+    const uiContext = this.getUIContext();
+    const header = uiContext.getFrameNodeById(viewportId + '-header');
+    if (!header) return fallback;
+    return Math.max(fallback, header.getPositionToWindowWithTransform().y +
+      uiContext.px2vp(header.getMeasuredSize().height) + 8);
+  }
+
   private ensureFocusedInputVisible(): void {
     if (!this.sheetActive || !this.focusedInput) return;
     const uiContext = this.getUIContext();
@@ -299,13 +320,13 @@ export struct CheckInView {
     const inputHeight = uiContext.px2vp(input.getMeasuredSize().height) + (timelineInput ? 54 : 0);
     const viewportHeight = uiContext.px2vp(viewport.getMeasuredSize().height);
     if (inputHeight <= 0 || viewportHeight <= 16) return;
-    let visibleTop = viewport.getPositionToWindowWithTransform().y + 8;
-    let visibleBottom = visibleTop + viewportHeight - 16;
+    let visibleTop = this.sheetVisibleTop(viewportId, viewport.getPositionToWindowWithTransform().y + 8);
+    let visibleBottom = viewport.getPositionToWindowWithTransform().y + viewportHeight - 8;
     if (timelineInput) {
       const outer = uiContext.getFrameNodeById('checkin-detail-scroll');
       if (outer && outer.isAttached()) {
-        const outerTop = outer.getPositionToWindowWithTransform().y + 8;
-        const outerBottom = outerTop + uiContext.px2vp(outer.getMeasuredSize().height) - 16;
+        const outerTop = this.sheetVisibleTop('checkin-detail-scroll', outer.getPositionToWindowWithTransform().y + 8);
+        const outerBottom = outer.getPositionToWindowWithTransform().y + uiContext.px2vp(outer.getMeasuredSize().height) - 8;
         // 先把嵌套时间线移入外层可见区，再按两个视口的交集滚动行内输入。
         if (visibleTop > outerTop + 0.5) {
           const previousOffset = this.detailScroller.currentOffset().yOffset;
@@ -420,7 +441,11 @@ export struct CheckInView {
 
   private openRequestedItem(): void {
     const item = this.data.checkIns.find((value: CheckInItem): boolean => value.id === this.requestedItemId);
-    if (item) this.openDetail(item);
+    if (item) {
+      this.openDetail(item);
+      // openDetail 会清空旧目标；请求携带的期数在打开正确计划后再设置。
+      this.progressKey = this.requestedKey;
+    }
   }
 
   private selected(): CheckInItem {
@@ -431,10 +456,34 @@ export struct CheckInView {
     return this.data.checkInRecords.find((record: CheckInRecord): boolean => record.itemId === id && record.key === key);
   }
 
-  private active(): CheckInItem[] { return this.data.checkIns.filter((item: CheckInItem): boolean => !item.deleted && !item.paused); }
-  private paused(): CheckInItem[] { return this.data.checkIns.filter((item: CheckInItem): boolean => !item.deleted && item.paused); }
-  private dueToday(item: CheckInItem): boolean { return !!this.recordFor(item.id, this.today()) || isCheckInDate(item, this.today()); }
-  private completedToday(item: CheckInItem): boolean { return this.recordFor(item.id, this.today())?.status === 'completed'; }
+  // 只在各状态分区内稳定前置次数配额；不修改存储顺序，取消置顶即可恢复原位置。
+  private pinQuotaItems(items: CheckInItem[]): CheckInItem[] {
+    return items.filter((item: CheckInItem): boolean => item.quota > 0 && item.quotaPinned)
+      .concat(items.filter((item: CheckInItem): boolean => !(item.quota > 0 && item.quotaPinned)));
+  }
+
+  private toggleQuotaPin(value: boolean): void {
+    const item = this.selected();
+    if (!item.id || item.quota <= 0 || item.quotaPinned === value) return;
+    const action = new AppAction('CHECKIN_QUOTA_PIN'); action.id = item.id; action.quotaPinned = value;
+    // 仅更新显示偏好，保持当前页面；不触发编辑保存中的编号解析与周期同步。
+    this.dispatch(action, value ? '已置顶' : '已取消置顶');
+  }
+
+  // 已结束计划只出现在历史打卡页，不再进入今日 / 全部计划或暂停分区。
+  private active(): CheckInItem[] { return this.pinQuotaItems(this.data.checkIns.filter((item: CheckInItem): boolean => !item.deleted && !item.paused && !item.endedDate)); }
+  private paused(): CheckInItem[] { return this.pinQuotaItems(this.data.checkIns.filter((item: CheckInItem): boolean => !item.deleted && item.paused && !item.endedDate)); }
+  private dueToday(item: CheckInItem): boolean {
+    if (item.quota > 0) {
+      const status = quotaStatus(this.data, item);
+      return status.active && (status.remaining > 0 || quotaTodayCount(this.data, item, this.today()) > 0);
+    }
+    return !!this.recordFor(item.id, this.today()) || isCheckInDate(item, this.today());
+  }
+  private completedToday(item: CheckInItem): boolean {
+    if (item.quota > 0) return quotaTodayCount(this.data, item, this.today()) > 0;
+    return this.recordFor(item.id, this.today())?.status === 'completed';
+  }
   // 完成只改变按钮状态，稳定的计划顺序避免卡片跳到另一分区。
   private todayItems(): CheckInItem[] { return this.active().filter((item: CheckInItem): boolean => this.dueToday(item)); }
   private waiting(): CheckInItem[] { return this.active().filter((item: CheckInItem): boolean => this.dueToday(item) && !this.completedToday(item)); }
@@ -442,10 +491,39 @@ export struct CheckInView {
   private otherDays(): CheckInItem[] { return this.active().filter((item: CheckInItem): boolean => !this.dueToday(item)); }
 
   private frequencyLabel(item: CheckInItem): string {
+    if (item.quota > 0) return (item.frequency === 'weekly' ? '每周 ' : '每月 ') + item.quota + ' 次';
     if (item.frequency === 'daily') return '每天';
     if (item.frequency === 'weekly') return '每周' + item.weekdays.slice().sort((a: number, b: number): number => (a || 7) - (b || 7))
       .map((day: number): string => ['日', '一', '二', '三', '四', '五', '六'][day]).join('、');
     return '每月 ' + item.monthDays.slice().sort((a: number, b: number): number => a - b).join('、') + ' 日';
+  }
+
+  private quotaUnit(item: CheckInItem): string { return item.frequency === 'weekly' ? '本周' : '本月'; }
+  private quotaState(item: CheckInItem): CheckInQuotaStatus { return quotaStatus(this.data, item); }
+  private quotaToday(item: CheckInItem): number { return quotaTodayCount(this.data, item, this.today()); }
+  private quotaSummary(item: CheckInItem): string {
+    const status = this.quotaState(item);
+    if (!status.active) return item.paused ? '已暂停' : '本期暂无目标';
+    const base = this.quotaUnit(item) + ' ' + status.completed + '/' + status.target;
+    return status.debtIn > 0 ? base + '（含补 ' + status.debtIn + '）' : base;
+  }
+  private quotaWeekCounts(item: CheckInItem): number[] {
+    const start = quotaWindowStart(item, this.today());
+    const counts: number[] = [];
+    for (let index = 0; index < 7; index++) {
+      const key = addDays(start, index);
+      const record = this.recordFor(item.id, key);
+      counts.push(record ? Math.max(0, record.count) : 0);
+    }
+    return counts;
+  }
+  private addQuota(item: CheckInItem): void {
+    const action = new AppAction('CHECKIN_QUOTA_ADD'); action.id = item.id; action.key = this.today();
+    this.dispatch(action, '');
+  }
+  private removeQuota(item: CheckInItem): void {
+    const action = new AppAction('CHECKIN_QUOTA_REMOVE'); action.id = item.id; action.key = this.today();
+    this.dispatch(action, '');
   }
 
   private recordLabel(record: CheckInRecord): string {
@@ -456,6 +534,16 @@ export struct CheckInView {
   }
 
   private itemStatus(item: CheckInItem): string {
+    if (item.quota > 0) {
+      if (item.paused) return '已暂停';
+      if (item.endedDate) return '已结束';
+      if (item.startDate > this.today()) return '将于 ' + item.startDate + ' 开始';
+      const status = this.quotaState(item);
+      if (!status.active) return '本期暂无目标';
+      if (status.met) return this.quotaUnit(item) + '已完成';
+      const base = this.quotaUnit(item) + ' ' + status.completed + '/' + status.target;
+      return status.debtIn > 0 ? base + '（含补 ' + status.debtIn + '）' : base;
+    }
     if (item.paused) return '已暂停';
     if (item.startDate > this.today()) return '将于 ' + item.startDate + ' 开始';
     const record = this.recordFor(item.id, this.today());
@@ -464,10 +552,13 @@ export struct CheckInView {
 
   private openDetail(item: CheckInItem): void {
     this.cancelNavigation(); this.modalProgress = 0; this.timelineDraftKey = ''; this.timelineDraftName = '';
+    // 只有请求入口会在随后重新设置 progressKey；从列表打开的详情按常规周期编辑进度。
+    this.progressKey = '';
     this.selectedId = item.id; this.modal = 'detail'; this.actionError = ''; this.timelineLimit = 60; this.futureLimit = 30; this.sheetShown = true;
   }
   private openNew(): void {
     this.cancelNavigation(); this.modalProgress = 1; this.timelineDraftKey = ''; this.timelineDraftName = '';
+    this.progressKey = '';
     this.editorItem = new CheckInItem(); this.selectedId = ''; this.modal = 'editor'; this.actionError = ''; this.sheetShown = true;
   }
   private editSelected(): void { this.editorItem = this.selected().clone(); this.showModal('editor'); }
@@ -481,18 +572,23 @@ export struct CheckInView {
   }
 
   private toast(message: string): void {
-    try { this.getUIContext().getPromptAction().showToast({ message: message, duration: 2200 }); } catch (_) {}
+    try { this.getUIContext().getPromptAction().showToast(Materials.toast({ message: message, duration: 2200 })); } catch (_) {}
   }
 
   private dispatch(action: AppAction, message: string): string {
     const error = validateCheckInAction(this.data, action);
     this.actionError = error;
     if (error) { this.toast(error); return error; }
-    this.onAction(action); this.toast(message); return '';
+    this.onAction(action);
+    // 配额 +1 / − 通过卡片数字即时反馈，不再弹空 toast。
+    if (message) this.toast(message);
+    return '';
   }
 
-  private saveItem(item: CheckInItem, progress?: number | null): string {
+  private saveItem(item: CheckInItem, progress?: number | null, progressKey: string = ''): string {
     const action = new AppAction('CHECKIN_SAVE'); action.checkIn = item; action.progress = progress;
+    // 指定期数只用于本次进度写入；编辑计划本身仍按原语义刷新今日 / 未来周期。
+    if (progressKey) action.key = progressKey;
     const error = this.dispatch(action, this.editorItem.id ? '已更新打卡计划' : '已创建打卡计划');
     if (!error) { if (this.editorItem.id) this.backToDetail(); else this.closeSheet(); }
     return error;
@@ -500,16 +596,19 @@ export struct CheckInView {
 
   private async confirmAction(type: string, title: string, message: string, success: string, key: string = ''): Promise<void> {
     const targetId = this.selectedId;
+    // 结束可恢复，确认按钮使用强调色；永久删除仍使用危险色。
+    const confirmText = type === 'CHECKIN_END' ? '结束' : '确认';
+    const confirmColor = type === 'CHECKIN_END' ? this.palette.accent : this.palette.danger;
     try {
       const result = await this.getUIContext().getPromptAction().showDialog(Materials.confirmation(this.palette, {
         title: title, message: message, buttons: [
-          { text: '取消', color: this.palette.textSoft }, { text: '确认', color: this.palette.danger }
+          { text: '取消', color: this.palette.textSoft }, { text: confirmText, color: confirmColor }
         ]
       }));
       if (result.index !== 1) return;
       const action = new AppAction(type); action.id = targetId; action.key = key;
       if (!this.dispatch(action, success) && this.selectedId === targetId) {
-        if (type === 'CHECKIN_DELETE') {
+        if (type === 'CHECKIN_DELETE' || type === 'CHECKIN_END') {
           this.closeSheet(); this.selectedId = ''; this.draftName = ''; this.recordKey = '';
         } else this.backToDetail();
       }
@@ -697,13 +796,22 @@ export struct CheckInView {
       Row({ space: 10 }) {
         Column({ space: 7 }) {
           Text(this.itemById(id).name).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.palette.text).width('100%').maxLines(2)
-          Text(this.frequencyLabel(this.itemById(id)) + ' · ' + this.itemStatus(this.itemById(id))).fontSize(12).fontColor(this.palette.textSoft).width('100%')
+          Text((this.itemById(id).quota > 0 && this.itemById(id).quotaPinned ? '置顶 · ' : '') + this.frequencyLabel(this.itemById(id)) + ' · ' + this.itemStatus(this.itemById(id))).fontSize(12).fontColor(this.palette.textSoft).width('100%')
         }.layoutWeight(1)
         Row() {
           IconButton({ icon: 'edit', label: '查看打卡详情', palette: this.palette, onTap: () => this.openDetail(this.itemById(id)) })
         }.id('checkin-detail-' + id).width(44).height(44).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
       }.width('100%').alignItems(VerticalAlign.Center)
-      if (todayAction && !this.itemById(id).paused) {
+      if (todayAction && this.itemById(id).quota > 0) {
+        Row({ space: 10 }) {
+          Text(this.quotaSummary(this.itemById(id))).fontSize(13).fontColor(this.palette.textSoft).layoutWeight(1)
+          Text('今天 ' + this.quotaToday(this.itemById(id)) + ' 次').fontSize(12).fontColor(this.palette.textSoft)
+          this.quotaButton('', 'checkin-quota-remove-' + id,
+            () => this.removeQuota(this.itemById(id)), 44, 40, 14, 'minus')
+          this.quotaButton('', 'checkin-quota-add-' + id,
+            () => this.addQuota(this.itemById(id)), 52, 40, 14, 'plus')
+        }.width('100%').alignItems(VerticalAlign.Center)
+      } else if (todayAction && !this.itemById(id).paused) {
         Row() {
           Blank().layoutWeight(1)
           CheckInToggleButton({ palette: this.palette, completed: this.completedToday(this.itemById(id)),
@@ -712,7 +820,7 @@ export struct CheckInView {
         }.width('100%')
       }
     }.id('checkin-card-' + this.itemById(id).id).width('100%').padding(16).borderRadius(18)
-      .backgroundColor(Materials.fallback(this.palette))
+      .backgroundColor(this.itemById(id).quota > 0 ? this.palette.panel : Materials.fallback(this.palette))
   }
 
   @Builder private errorBanner() {
@@ -786,6 +894,7 @@ export struct CheckInView {
         .onSizeChange((_old: SizeOptions, size: SizeOptions): void => { this.listViewportWidth = Number(size.width); })
     }.width('100%').constraintSize({ maxWidth: 760 })
       .padding({ left: ResponsiveLayout.gutter(this.windowWidth), right: ResponsiveLayout.gutter(this.windowWidth), top: this.safeTop + 72, bottom: 110 + this.safeBottom })
+        .onAreaChange((_old: Area, area: Area) => { this.headerMotion.setContent(Number(area.height)); this.headerMotion.read(this.overviewScroller); })
   }
 
   @Builder private detailHeader() {
@@ -796,7 +905,6 @@ export struct CheckInView {
       }.layoutWeight(1)
       IconButton({ icon: 'close', label: '关闭打卡详情', palette: this.palette, onTap: () => this.closeSheet() }).id('checkin-detail-close')
     }.width('100%').padding({ left: 20, right: 16, top: 20, bottom: 14 })
-    Divider().color(this.palette.border).opacity(0.6)
   }
 
   @Builder private modalHeader() {
@@ -810,7 +918,6 @@ export struct CheckInView {
       }.layoutWeight(1)
       IconButton({ icon: 'close', label: '关闭打卡详情', palette: this.palette, onTap: () => this.closeSheet() }).id('checkin-modal-close')
     }.width('100%').padding({ left: 20, right: 16, top: 20, bottom: 14 })
-    Divider().color(this.palette.border).opacity(0.6)
   }
 
   @Builder private recordRow(key: string) {
@@ -880,20 +987,22 @@ export struct CheckInView {
   }
 
   @Builder private manageButtonContent(title: string, icon: string, id: string, tap: () => void, danger: boolean = false) {
+    Row() {
       Button({ type: ButtonType.Normal, stateEffect: false }) {
         Row({ space: 8 }) {
           PlanerIcon({ icon: this.manageButtonIcon(icon, id), iconSize: 18, color: danger ? this.palette.danger : this.palette.textSoft })
           Text(this.smallButtonText(title, id)).fontSize(14).fontColor(danger ? this.palette.danger : this.palette.text)
         }.width('100%').height('100%').justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-      }.id(id).width('100%').height(44).padding(0).borderRadius(12)
+      }.id(id).width('100%').height('100%').padding(0).borderRadius(12)
         .attributeModifier(new PlanerControlModifier(this.palette, false, danger))
         .scale({ x: ButtonFeedback.scale(this.pressedButton, id), y: ButtonFeedback.scale(this.pressedButton, id) })
         .onTouch((event: TouchEvent) => this.buttonTouch(id, event)).onClick(() => this.tapButton(tap))
         .onDisAppear(() => { if (this.pressedButton === id) this.pressedButton = ''; })
+    }.width('100%').height('100%')
   }
 
   @Builder private manageButton(title: string, icon: string, id: string, tap: () => void, danger: boolean = false) {
-    MaterialButtonScope({ palette: this.palette, content: () => { this.manageButtonContent(title, icon, id, tap, danger); } }).height(44).layoutWeight(1)
+    MaterialButtonScope({ palette: this.palette, controlHeight: 44, content: () => { this.manageButtonContent(title, icon, id, tap, danger); } }).height(44).layoutWeight(1)
   }
 
   @Builder private managementSection() {
@@ -907,9 +1016,11 @@ export struct CheckInView {
       }.width('100%')
       Row({ space: 10 }) {
         this.manageButton(this.selected().paused ? '已暂停' : '暂停', this.selected().paused ? 'paused' : 'pause', 'checkin-pause-resume', () => this.pauseSelected())
-        this.manageButton('删除', 'trash', 'checkin-delete', () => {
-          this.confirmAction('CHECKIN_DELETE', '永久删除这个打卡计划？', '将永久删除这个计划、全部打卡记录及关联日程，无法恢复。', '已永久删除打卡计划');
-        }, true)
+        // 结束不是删除：周期快照保留并收入历史打卡，可在那里恢复后继续编号。
+        this.manageButton('结束打卡', 'stop', 'checkin-end', () => {
+          this.confirmAction('CHECKIN_END', '结束这个打卡计划？',
+            '结束后不再生成新的打卡周期，计划与已有记录会收入「历史打卡」，可在该页面恢复。', '已结束打卡计划，可在历史打卡中恢复');
+        })
       }.width('100%')
     }.width('100%').padding(16)
   }
@@ -918,14 +1029,189 @@ export struct CheckInView {
     Text('暂无记录').fontSize(14).fontColor(this.palette.textSoft).width('100%').padding(16)
   }
 
-  @Builder private detailBody() {
-    Column() {
+  private quotaTimelineForSelected(): CheckInQuotaWindow[] {
+    return this.selectedId ? checkInQuotaTimeline(this.data, this.selectedId) : [];
+  }
+
+  @Builder private quotaButtonContent(label: string, id: string, tap: () => void, fontSize: number, width: number, height: number, kind: string) {
+    Row() {
+      Button({ type: ButtonType.Normal, stateEffect: false }) {
+        if (kind === 'plus') {
+          Image($r('app.media.plus')).width(20).height(20).fillColor(this.palette.accent).draggable(false).accessibilityLevel('no')
+        } else if (kind === 'minus') {
+          Image($r('app.media.minus')).width(18).height(18).fillColor(this.palette.textSoft).draggable(false).accessibilityLevel('no')
+        } else {
+          Text(label).fontSize(fontSize).fontColor(this.palette.accent)
+        }
+      }.id(id).width('100%').height('100%').padding(0).borderRadius(12)
+        .attributeModifier(new PlanerControlModifier(this.palette, false))
+        .onClick(tap)
+    }.width('100%').height('100%').justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+  }
+
+  @Builder private quotaButton(label: string, id: string, tap: () => void, width: number, height: number,
+    fontSize: number = 14, kind: string = '') {
+    MaterialButtonScope({ palette: this.palette, controlHeight: height,
+      content: () => { this.quotaButtonContent(label, id, tap, fontSize, width, height, kind); } })
+      .width(width).height(height)
+  }
+
+  @Builder private quotaWideButtonContent(label: string, id: string, tap: () => void, kind: string) {
+    Row() {
+      Button({ type: ButtonType.Normal, stateEffect: false }) {
+        Row({ space: 6 }) {
+          if (kind === 'plus') {
+            Image($r('app.media.plus')).width(20).height(20).fillColor(this.palette.accent).draggable(false).accessibilityLevel('no')
+          }
+          Text(label).fontSize(15).fontColor(this.palette.accent)
+        }.justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+      }.id(id).width('100%').height('100%').padding(0).borderRadius(12)
+        .attributeModifier(new PlanerControlModifier(this.palette, false))
+        .onClick(tap)
+    }.width('100%').height('100%').justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+  }
+
+  @Builder private quotaWideButton(label: string, id: string, tap: () => void, kind: string = '') {
+    MaterialButtonScope({ palette: this.palette, controlHeight: 44,
+      content: () => { this.quotaWideButtonContent(label, id, tap, kind); } })
+      .layoutWeight(1).height(44)
+  }
+
+  private entryNames(record: CheckInRecord): string {
+    return record.entries.map((entry: CheckInEntry): string => entry.name).join('、');
+  }
+
+  private windowStatus(window: CheckInQuotaWindow): string {
+    if (window.met) return '已达标';
+    if (window.paused) return '已暂停';
+    return window.end < this.today() ? '未达标' : '进行中';
+  }
+
+  private windowColor(window: CheckInQuotaWindow): string {
+    if (window.met) return this.palette.success;
+    if (window.paused) return this.palette.textSoft;
+    return window.end < this.today() ? this.palette.danger : this.palette.accent;
+  }
+
+  @Builder private quotaWeekStrip() {
+    Row({ space: 4 }) {
+      ForEach(this.weekOrder, (day: number, index: number) => {
+        Column({ space: 2 }) {
+          Text(['日', '一', '二', '三', '四', '五', '六'][day]).fontSize(11).fontColor(this.palette.textFaint)
+          Text(this.quotaWeekCounts(this.selected())[index].toString()).fontSize(13).fontWeight(FontWeight.Medium)
+            .fontColor(this.quotaWeekCounts(this.selected())[index] > 0 ? this.palette.accent : this.palette.textFaint)
+        }.layoutWeight(1).height(40).justifyContent(FlexAlign.Center).borderRadius(8)
+          .backgroundColor(this.quotaWeekCounts(this.selected())[index] > 0 ? this.palette.accentSoft : Color.Transparent)
+      }, (day: number): string => day.toString())
+    }.width('100%')
+  }
+
+  @Builder private quotaWindowRow(quotaWindow: CheckInQuotaWindow) {
+    Column({ space: 7 }) {
+      Row({ space: 8 }) {
+        Text(quotaWindow.start + ' – ' + quotaWindow.end).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.text).layoutWeight(1)
+        Text(quotaWindow.completed + '/' + quotaWindow.target + ' ' + this.windowStatus(quotaWindow))
+          .fontSize(12).fontColor(this.windowColor(quotaWindow))
+      }.width('100%')
+      if (quotaWindow.debtIn > 0) Text('含补 ' + quotaWindow.debtIn + ' 次').fontSize(11).fontColor(this.palette.textSoft).width('100%')
+      if (quotaWindow.entries.length === 0) {
+        Text('本期暂无完成').fontSize(12).fontColor(this.palette.textFaint).width('100%')
+      } else {
+        ForEach(quotaWindow.entries, (record: CheckInRecord) => {
+          Row({ space: 8 }) {
+            Text(record.key).fontSize(12).fontColor(this.palette.textSoft).width(66)
+            Text(this.entryNames(record)).fontSize(13).fontColor(this.palette.text).layoutWeight(1).maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('×' + record.count).fontSize(12).fontColor(this.palette.accent)
+          }.width('100%').alignItems(VerticalAlign.Top)
+        }, (record: CheckInRecord): string => record.key + ':' + record.count)
+      }
+    }.width('100%').padding(12).borderRadius(12).backgroundColor(Materials.input(this.palette))
+  }
+
+  @Builder private quotaManagementSection() {
+    Column({ space: 14 }) {
+      Text('计划管理').fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.text).width('100%')
+      Text('开始于 ' + this.selected().startDate + ' · ' + this.frequencyLabel(this.selected()))
+        .fontSize(13).fontColor(this.palette.textSoft).width('100%')
+      Row({ space: 10 }) {
+        this.manageButton('编辑计划', 'edit', 'checkin-edit', () => this.editSelected())
+        this.manageButton(this.selected().paused ? '已暂停' : '暂停', this.selected().paused ? 'paused' : 'pause', 'checkin-pause-resume', () => this.pauseSelected())
+      }.width('100%')
+      Row({ space: 10 }) {
+        this.manageButton('结束打卡', 'stop', 'checkin-end', () => {
+          this.confirmAction('CHECKIN_END', '结束这个打卡计划？',
+            '结束后不再生成新的打卡周期，计划与已有记录会收入「历史打卡」，可在该页面恢复。', '已结束打卡计划，可在历史打卡中恢复');
+        })
+      }.width('100%')
+      Row() {
+        Text('置顶显示').fontSize(13).fontColor(this.palette.text).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.selected().quotaPinned }).id('checkin-quota-pinned').selectedColor(this.palette.accent)
+          .onChange((value: boolean) => this.toggleQuotaPin(value))
+      }.width('100%')
+    }.width('100%').padding(16)
+  }
+
+  @Builder private quotaSummarySection() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text(this.quotaSummary(this.selected())).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.text).layoutWeight(1)
+        Text('今天 ' + this.quotaToday(this.selected()) + ' 次').fontSize(12).fontColor(this.palette.textSoft)
+      }.width('100%')
+      Row({ space: 10 }) {
+        this.quotaButton('', 'checkin-quota-remove-detail',
+          () => this.removeQuota(this.selected()), 52, 44, 14, 'minus')
+        this.quotaWideButton('打卡', 'checkin-quota-add-detail',
+          () => this.addQuota(this.selected()), 'plus')
+      }.width('100%')
+      if (this.selected().frequency === 'weekly') { this.quotaWeekStrip() }
+      if (this.quotaState(this.selected()).debtIn > 0) {
+        Text('上期未完成的部分已计入本期目标').fontSize(12).fontColor(this.palette.textSoft).width('100%')
+      }
+    }.width('100%').padding(16)
+  }
+
+  @Builder private sheetQuotaDetailBodyHeader() {
       this.detailHeader()
+  }
+
+  @Builder private sheetQuotaDetailBodyScroll(topInset: () => number) {
       Scroll(this.detailScroller) {
         Column({ space: 16 }) {
           this.errorBanner()
           this.statsPanel('selected')
-          if (!this.selected().deleted) {
+          MaterialSection({ palette: this.palette, viewportId: 'checkin-quota-detail-scroll', content: () => { this.quotaSummarySection(); } })
+          MaterialSection({ palette: this.palette, viewportId: 'checkin-quota-detail-scroll', content: () => { this.quotaManagementSection(); } })
+          Column({ space: 12 }) {
+            Text('本期记录').fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.text).width('100%')
+            ForEach(this.quotaTimelineForSelected(), (windowItem: CheckInQuotaWindow) => {
+              this.quotaWindowRow(windowItem)
+            }, (windowItem: CheckInQuotaWindow): string => windowItem.start + ':' + windowItem.completed + ':' + windowItem.target)
+          }.width('100%')
+        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 16, bottom: 24 })
+      }.id('checkin-quota-detail-scroll').width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        .onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
+        .onAreaChange(() => EditorMaterialRefresh.request(this.getUIContext()))
+  }
+
+  @Builder private quotaDetailBody() {
+    Column() {
+      SheetScrollFrame({ palette: this.palette, viewportId: 'checkin-quota-detail-scroll',
+        header: () => { this.sheetQuotaDetailBodyHeader(); }, content: (topInset: () => number) => { this.sheetQuotaDetailBodyScroll(topInset); } }).width('100%').layoutWeight(1)
+    }.width('100%').height('100%')
+  }
+
+  @Builder private sheetDetailBodyHeader() {
+      this.detailHeader()
+  }
+
+  @Builder private sheetDetailBodyScroll(topInset: () => number) {
+      Scroll(this.detailScroller) {
+        Column({ space: 16 }) {
+          this.errorBanner()
+          this.statsPanel('selected')
+          if (!this.selected().deleted && !this.selected().endedDate) {
             MaterialSection({ palette: this.palette, viewportId: 'checkin-detail-scroll', content: () => { this.managementSection(); } })
           }
           Text('打卡时间线').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.palette.text).width('100%')
@@ -934,10 +1220,16 @@ export struct CheckInView {
           }
           this.timelineList()
           if (this.actionError) Text(this.actionError).fontSize(13).fontColor(this.palette.danger).width('100%')
-        }.width('100%').padding({ left: 20, right: 20, top: 16, bottom: 24 }).constraintSize({ maxWidth: 680 })
+        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 16, bottom: 24 }).constraintSize({ maxWidth: 680 })
       }.id('checkin-detail-scroll').width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
         .onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
         .onAreaChange(() => EditorMaterialRefresh.request(this.getUIContext()))
+  }
+
+  @Builder private detailBody() {
+    Column() {
+      SheetScrollFrame({ palette: this.palette, viewportId: 'checkin-detail-scroll',
+        header: () => { this.sheetDetailBodyHeader(); }, content: (topInset: () => number) => { this.sheetDetailBodyScroll(topInset); } }).width('100%').layoutWeight(1)
     }.width('100%').height('100%')
   }
 
@@ -962,18 +1254,26 @@ export struct CheckInView {
     }.width('100%').padding(16)
   }
 
-  @Builder private rangeBody() {
-    Column() {
+  @Builder private sheetRangeBodyHeader() {
       this.modalHeader()
+  }
+
+  @Builder private sheetRangeBodyScroll(topInset: () => number) {
       Scroll(this.rangeScroller) {
         Column() {
           MaterialSection({ palette: this.palette, viewportId: 'checkin-range-scroll', content: () => {
             this.rangeSection()
           } })
-        }.width('100%').padding(20).constraintSize({ maxWidth: 680 })
-      }.id('checkin-range-scroll').width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
+        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 20, bottom: 20 }).constraintSize({ maxWidth: 680 })
+      }.id('checkin-range-scroll').width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
         .onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
         .onAreaChange(() => { this.scheduleFocusedInputScroll(); EditorMaterialRefresh.request(this.getUIContext()); })
+  }
+
+  @Builder private rangeBody() {
+    Column() {
+      SheetScrollFrame({ palette: this.palette, viewportId: 'checkin-range-scroll',
+        header: () => { this.sheetRangeBodyHeader(); }, content: (topInset: () => number) => { this.sheetRangeBodyScroll(topInset); } }).width('100%').layoutWeight(1)
       Column({ space: 10 }) {
         if (this.actionError) Text(this.actionError).id('checkin-range-error').fontSize(13).fontColor(this.palette.danger).width('100%')
         MaterialButtonScope({ palette: this.palette, controlHeight: 46,
@@ -987,10 +1287,11 @@ export struct CheckInView {
   @Builder private subpageBody() {
     if (this.modal === 'editor') {
       CheckInEditor({ item: this.editorItem, data: this.data, palette: this.palette, scroller: this.editorScroller,
-        isSubpage: !!this.selectedId, onBack: () => this.backToDetail(),
+        isSubpage: !!this.selectedId, progressKey: this.progressKey, onBack: () => this.backToDetail(),
         onInputFocus: (id: string): void => this.focusInput(id), onInputBlur: (id: string): void => this.blurInput(id),
         onViewportChange: (): void => this.scheduleFocusedInputScroll(),
-        onSave: (item: CheckInItem, progress?: number | null): string => this.saveItem(item, progress), onClose: () => this.closeSheet() })
+        onSave: (item: CheckInItem, progress?: number | null, progressKey?: string): string => this.saveItem(item, progress, progressKey),
+        onClose: () => this.closeSheet() })
     } else if (this.modal === 'backfill') {
       CheckInBackfill({ data: this.data, itemId: this.selectedId, palette: this.palette, initialDate: this.recordKey,
         scroller: this.backfillScroller, onBack: () => this.backToDetail(),
@@ -1008,7 +1309,9 @@ export struct CheckInView {
   @Builder private modalBody() {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.selectedId) {
-        Column() { this.detailBody() }.width('100%').height('100%')
+        Column() {
+          if (this.selected().quota > 0) { this.quotaDetailBody() } else { this.detailBody() }
+        }.width('100%').height('100%')
           .translate({ x: -0.2 * this.modalProgress * this.modalTravel }).opacity(1 - this.modalProgress)
           .renderGroup(false)
           .hitTestBehavior(this.modal === 'detail' && !this.navigationMoving ? HitTestMode.Default : HitTestMode.None)
@@ -1048,8 +1351,17 @@ export struct CheckInView {
 
   @Builder private fixedHeader() {
     Row({ space: 12 }) {
-      Text('打卡').id('checkin-title').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.palette.text).layoutWeight(1)
-      IconButton({ icon: 'plus', label: '新增打卡', tone: 'accent', palette: this.palette, onTap: () => this.openNew() }).id('checkin-create')
+      Column() {
+      Text('打卡').id('checkin-title').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.palette.text).width('100%')
+        .scale({ x: this.headerMotion.titleScale(24), y: this.headerMotion.titleScale(24), centerX: 0 })
+        .translate({ y: this.headerMotion.translateY() })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start).clip(false)
+        .scale({ x: this.headerMotion.minimumScale, y: this.headerMotion.minimumScale, centerX: 0 })
+      Stack() {
+        IconButton({ icon: 'plus', label: '新增打卡', tone: 'accent', palette: this.palette, onTap: () => this.openNew() }).id('checkin-create')
+      }.width(44).height(44).clip(false)
+        .scale({ x: this.headerMotion.bounceScale(), y: this.headerMotion.bounceScale() })
+        .translate({ y: this.headerMotion.translateY() })
     }.width('100%').height(56).padding({ left: ResponsiveLayout.gutter(this.windowWidth), right: ResponsiveLayout.gutter(this.windowWidth) })
   }
 
@@ -1057,12 +1369,21 @@ export struct CheckInView {
     HdsNavigation() {
       Scroll(this.overviewScroller) { this.overview() }.id('checkin-overview-scroll').width('100%').height('100%')
         .align(Alignment.Top).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).clip(false)
+        .onAreaChange((_old: Area, area: Area) => { this.headerMotion.setViewport(Number(area.height)); this.headerMotion.read(this.overviewScroller); })
+        .onTouch((event: TouchEvent) => this.headerMotion.touch(event.type))
+        .onWillScroll((_x: number, _y: number, _state: ScrollState, source: ScrollSource) => { if (this.sheetShown) this.headerMotion.resetFeedback(); else this.headerMotion.source(source); })
+        .onDidScroll(() => { if (this.sheetShown) this.headerMotion.resetFeedback(); else this.headerMotion.read(this.overviewScroller, this.getUIContext(), Motion.titleMinimum()); })
+        .onScrollStop(() => this.headerMotion.stop())
+        .onDisAppear(() => this.headerMotion.disappear())
+        .onVisibleAreaChange([0], (visible: boolean) => { if (!visible) this.headerMotion.disappear(); })
     }.width('100%').height('100%').backgroundColor(Color.Transparent)
-      .mode(NavigationMode.Stack).hideBackButton(true).hideToolBar(true).bindToScrollable([this.overviewScroller])
+      .mode(NavigationMode.Stack).hideBackButton(true).hideToolBar(true)
       .titleBar({ avoidLayoutSafeArea: true, enableComponentSafeArea: false,
-        style: { systemMaterialEffect: { materialType: hdsMaterial.MaterialType.ADAPTIVE, materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE },
-          scrollEffectOpts: { enableScrollEffect: true, scrollEffectType: ScrollEffectType.GRADIENT_BLUR },
-          originalStyle: this.headerStyle(), scrollEffectStyle: this.headerStyle() },
+        style: {
+          systemMaterialEffect: { materialType: hdsMaterial.MaterialType.ADAPTIVE, materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE },
+          // 固定的原生渐变独立于列表的滑动状态，滚动回调仅驱动标题动效。
+          scrollEffectOpts: { enableScrollEffect: false, scrollEffectType: ScrollEffectType.GRADIENT_BLUR },
+          originalStyle: this.headerStyle() },
         content: { title: { mainTitle: '' }, stackBuilder: () => { this.fixedHeader(); } }
       }).withTheme({ enableThemeColorMode: true }).titleMode(HdsNavigationTitleMode.MINI)
       .bindSheet($$this.sheetShown, this.materialSheet(), Materials.sheet(this.palette, {

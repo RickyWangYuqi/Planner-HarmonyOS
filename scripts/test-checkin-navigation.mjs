@@ -31,6 +31,10 @@ function model(name) {
   return module.exports;
 }
 const modelApi = { ...model('PlanerModel'), ...model('CheckInModel'), ...model('PlanerEngine'), ...model('CheckInEngine') };
+const motionContext = { exports: {} };
+const motionSource = readFileSync(path.join(root, 'entry/src/main/ets/theme/ScrollHeaderMotion.ets'), 'utf8').replace(/@Observed\s*/, '');
+vm.runInNewContext(compile(motionSource, 'ScrollHeaderMotion.ets'), motionContext);
+const ScrollHeaderMotion = motionContext.exports.ScrollHeaderMotion;
 const componentDir = path.join(root, 'entry/src/main/ets/components');
 const source = name => readFileSync(path.join(componentDir, name + '.ets'), 'utf8');
 const filterSource = source('CheckInFilter');
@@ -96,7 +100,7 @@ function makeClass(name, text, appended = '') {
     ${appended}
   }
   globalThis.ComponentClass=${name};`;
-  const context = vm.createContext({ ...modelApi, console, TouchType, HitTestMode: {Default:'default',None:'none'},
+  const context = vm.createContext({ ...modelApi, console, ScrollHeaderMotion, TouchType, HitTestMode: {Default:'default',None:'none'},
     DismissReason: { PRESS_BACK: 0 },
     display: { getDefaultDisplaySync() { if (displayFailure) throw new Error('Display unavailable'); return { refreshRate: 60, supportedRefreshRates: displayRates }; } },
     Date: class extends Date { static now() { return now; } },
@@ -108,7 +112,7 @@ function makeClass(name, text, appended = '') {
     Motion: { spring: () => ({ motion: 'spring' }), quick: () => ({ motion: 'quick' }) },
     TransitionEffect: { IDENTITY: {identity:true}, OPACITY:effect({opacity:true}),
       translate: options => effect({ translate: options }), asymmetric: (enter, exit) => effect({ enter, exit }) },
-    Materials: { confirmation: (_palette, options) => options },
+    Materials: { confirmation: (_palette, options) => options, toast: options => options },
     EditorMaterialRefresh: { request: () => {} },
     CheckInFocusFrame: class { constructor(callback) { this.callback=callback; } },
     curves: { springMotion: (...values) => values },
@@ -486,6 +490,17 @@ console.log('8) 三级表单与时间线输入的焦点跟随只滚动本页控�
   assert(innerOffset===230 && 620-outerOffset-innerOffset+48+54<=312,
     '嵌套时间线按与外层视口交集滚动，同时保留名称输入和补卡按钮');
   v.blurInput('checkin-timeline-name');timers.flush();
+}
+{
+  const v=newView();v.openDetail(v.data.checkIns[0]);v.showModal('editor');v.sheetActive=true;v.focusedInput='field';
+  let inputTop=150;
+  const node=(top,height)=>({isAttached:()=>true,getPositionToWindowWithTransform:()=>({y:typeof top==='function'?top():top}),getMeasuredSize:()=>({height})});
+  v.testNodes=new Map([['field',node(()=>inputTop,46)],['checkin-editor-scroll',node(100,200)],['checkin-editor-scroll-header',node(100,68)]]);
+  v.ensureFocusedInputVisible();
+  assert(v.editorScroller.calls.at(-1)[1]===-26,'打卡输入框被标题覆盖时按标题底边回滚');
+  inputTop=280;v.ensureFocusedInputVisible();
+  assert(v.editorScroller.calls.at(-1)[1]===34,'标题覆盖只抬高上界，不向下扩大键盘场景的可见底边');
+  v.blurInput('field');timers.flush();
 }
 console.log('9) 时间线实际列表参数、加载历史锚点与过期帧隔离');
 {

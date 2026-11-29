@@ -39,6 +39,12 @@ const model = loadModel('PlanerModel');
 const checkInModel = loadModel('CheckInModel');
 const engine = loadModel('PlanerEngine');
 const checkInEngine = loadModel('CheckInEngine');
+// 动效类作为真实字段依赖加载；其滚动行为由test-page-header-motion独立覆盖。
+const motionPath = path.join(project, 'entry/src/main/ets/theme/ScrollHeaderMotion.ets');
+const motionContext = { exports: {} };
+vm.runInNewContext(transpile(readFileSync(motionPath, 'utf8').replace(/@Observed\s*/, ''), motionPath), motionContext);
+const ScrollHeaderMotion = motionContext.exports.ScrollHeaderMotion;
+
 const { AppAction, AppData } = model;
 const { CheckInItem } = checkInModel;
 
@@ -77,12 +83,12 @@ function compileComponent(source, name, filename, appended = '', extraContext = 
     .replace(/@StorageProp\('[^']+'\)\s*/g, '').replace(/@Watch\('[^']+'\)\s*/g, '')
     .replace(/@(?:Prop|State)\s+/g, '') + appended + '\n}\nglobalThis.ComponentClass = ' + name + ';';
   const context = vm.createContext({
-    ...model, ...checkInModel, ...engine, ...checkInEngine, console,
+    ...model, ...checkInModel, ...engine, ...checkInEngine, console, ScrollHeaderMotion,
     display: { getDefaultDisplaySync: () => ({ supportedRefreshRates: [60, 120] }) },
     Palette: class {},
     Scroller: class { scrollBy() {} },
     Motion: { quick: () => ({}), spring: () => ({}) },
-    Materials: { confirmation: (_palette, options) => options },
+    Materials: { confirmation: (_palette, options) => options, toast: options => options },
     EditorMaterialRefresh: { request: () => {} },
     CheckInFocusFrame: class { constructor(callback) { this.callback=callback; } },
     curves: { springMotion: () => ({}) },
@@ -107,9 +113,9 @@ const view = compileComponent(viewSource, 'CheckInView', viewPath, '\n' +
   'manageIconFromView(icon, id) { return ' + requiredMatch(builderSource('manageButtonContent'), /PlanerIcon\(\{ icon: (.+), iconSize: 18/, '管理按钮最内层图标绑定') + '; }\n' +
   'buttonFromView(title, id) { return ' + buttonExpression + '; }\n');
 // 同样执行真实视图回调，确认展开和收起的状态更新经过 animateLayout。
-const editorDateBuilder = editorSource.slice(editorSource.indexOf('@Builder private dateSectionBody('),
+const editorDateBuilder = editorSource.slice(editorSource.indexOf('@Builder private datePickerButton('),
   editorSource.indexOf('@Builder private frequencyButton('));
-const editorFrequencyBuilder = editorSource.slice(editorSource.indexOf('@Builder private frequencyButton('),
+const editorFrequencyBuilder = editorSource.slice(editorSource.indexOf('@Builder private frequencyButtonContent('),
   editorSource.indexOf('@Builder private monthDay('));
 const calendarExpression = requiredMatch(editorDateBuilder,
   /\.onClick\(\(\) => \{ (.+) \}\)/, '日历动画回调');
@@ -395,6 +401,45 @@ assert(!instance.sheetShown && !instance.selectedId && !instance.recordKey, '永
 assert(instance.data.todayTasks.length === 1 && instance.data.todayTasks[0].id === 'ordinary', '永久删除关联日程保留同名普通日程');
 assert(instance.totalFromView('overall').includes('共 0 期'), '永久删除后同一页面统计归零');
 
+// 详情「结束打卡」：二次确认后收入历史打卡，周期快照保留，弹层关闭。
+const management = builderSource('managementSection');
+assert(management.includes("'结束打卡'") && management.includes("'checkin-end'") && management.includes('CHECKIN_END'), '详情管理区把永久删除入口替换为结束打卡');
+assert(!management.includes('checkin-delete') && !management.includes('CHECKIN_DELETE'), '详情页不再提供永久删除打卡入口');
+assert(/!this\.selected\(\)\.deleted && !this\.selected\(\)\.endedDate/.test(viewSource), '已结束计划不再显示计划管理区');
+const ending = newView();
+update(ending, 'CHECKIN_SAVE', { checkIn: newItem({ autoIncrement: true }) });
+ending.openDetail(ending.data.checkIns[0]);
+ending.testDialogIndex = 0;
+await ending.confirmAction('CHECKIN_END', '结束', '测试', '完成');
+assert(ending.sheetShown && ending.data.checkIns[0].endedDate === '' && !ending.data.checkIns[0].paused, '取消结束保留详情页面与进行中状态');
+ending.testDialogIndex = 1;
+await ending.confirmAction('CHECKIN_END', '结束', '测试', '完成');
+assert(ending.data.checkIns[0].endedDate === '2026-10-26' && ending.data.checkIns[0].paused, '确认结束标记结束日并转为暂停');
+assert(ending.data.checkInRecords.length === 1 && ending.data.checkIns.length === 1, '结束保留计划与全部周期快照，不做永久删除');
+assert(!ending.sheetShown && !ending.selectedId && !ending.recordKey, '结束成功关闭弹层并清理已失效的选中内容');
+assert(ending.totalFromView('overall').includes('共 0 期'), '结束后整体统计不再计入已结束计划');
+assert(checkInEngine.previewCheckInRestore(ending.data, 'reading') !== undefined, '结束后的计划可以生成恢复预览');
+assert(ending.active().length === 0 && ending.paused().length === 0 && ending.todayItems().length === 0, '已结束计划不再出现在进行中、已暂停或今日打卡分区');
+
+// 从日程进入详情：进度目标只作用于该期，而不是今天 / 下一有效周期。
+const targetedView = newView();
+update(targetedView, 'CHECKIN_SAVE', { checkIn: newItem({ startDate: '2026-10-20', autoIncrement: true }) });
+targetedView.data.checkInRecords.push(Object.assign(new checkInModel.CheckInRecord(), {
+  itemId: 'reading', key: '2026-10-22', status: 'ready', name: '背单词289-298'
+}));
+targetedView.requestedItemId = 'reading';
+targetedView.requestedKey = '2026-10-22';
+targetedView.openRequestedItem();
+assert(targetedView.modal === 'detail' && targetedView.progressKey === '2026-10-22', '从某期日程进入详情时记录该期作为进度目标');
+targetedView.openDetail(targetedView.data.checkIns[0]);
+assert(targetedView.progressKey === '', '从列表打开同一计划时清除历史期目标，回退到常规周期');
+targetedView.requestedKey = '2026-10-22';
+targetedView.openRequestedItem();
+assert(targetedView.progressKey === '2026-10-22', '再次从该期日程进入时恢复该期目标');
+const targetedSaved = targetedView.saveItem(targetedView.data.checkIns[0], 50, targetedView.progressKey);
+assert(targetedSaved === '' && targetedView.data.checkInRecords.find(value => value.key === '2026-10-22').progress === 50, '保存时把指定期数传给共享 reducer，只写该期进度');
+assert(targetedView.data.todayTasks.some(value => value.checkInKey === '2026-10-22' && value.progress === 50), '该期延期的日程同步显示 50% 进度');
+
 // 旧数字列迁移通过真实 normalizeData 验证，防止新版文本逻辑重写历史数值。
 const legacy = initialData();
 legacy.checkIns = [newItem({ name: '旧阅读', nameVersion: 0, useRange: true, rangeStart: 289, rangeEnd: 298, count: 10, autoIncrement: true })];
@@ -634,6 +679,63 @@ await secondSave;
 await flushMicrotasks();
 assert(!revisions.foregroundSyncPending && revisions.events.filter(event => event.type === 'read').length === 1,
   '只有最新保存版本完成才解除延后状态并重新采纳磁盘数据');
+
+console.log('25) 配额模式视图接线与分区置顶');
+const homeIndexSource = readFileSync(path.join(project, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+assert(editorSource.includes("checkin-quota-mode") && editorSource.includes("checkin-quota-fixed"), '编辑器提供按星期与按次数切换');
+assert(editorSource.includes("id('checkin-quota-value')") && editorSource.includes("checkin-quota-plus") && editorSource.includes("checkin-quota-minus"), '编辑器提供配额步进');
+assert(editorSource.includes("id('checkin-quota-carry')") && editorSource.includes("id('checkin-quota-pin')"), '编辑器提供顺延与置顶开关');
+assert(viewSource.includes("'checkin-quota-add-'") && viewSource.includes("'checkin-quota-remove-'"), '打卡卡片按次提供 +1 / −');
+assert(viewSource.includes('quotaWeekStrip') && viewSource.includes("id('checkin-quota-pinned')"), '打卡详情提供周条与置顶开关');
+assert(!homeIndexSource.includes('QuotaCardView') && !homeIndexSource.includes('home-quota-goals'), '主页不再显示配额卡片');
+assert(!homeIndexSource.includes('CHECKIN_QUOTA_ADD') && !homeIndexSource.includes('CHECKIN_QUOTA_REMOVE') && !homeIndexSource.includes('raiseQuotaSplitRatio'), '主页移除配额操作及自动扩大分区逻辑');
+assert(!viewSource.includes('showQuotaCard') && !editorSource.includes('showQuotaCard'), '打卡页不再提供失效的主页展示开关');
+
+const quotaEditor = new editor.ComponentClass(); quotaEditor.item = newItem({ id: '' }); quotaEditor.aboutToAppear();
+quotaEditor.frequency = 'weekly'; quotaEditor.quotaMode = true;
+assert(quotaEditor.candidate().quotaPinned && quotaEditor.candidate().quota > 0, '新建次数配额默认开启置顶');
+quotaEditor.item = newItem({ quota: 3, frequency: 'weekly', quotaPinned: false }); quotaEditor.aboutToAppear();
+assert(!quotaEditor.quotaPinned && !quotaEditor.candidate().quotaPinned, '编辑已取消置顶的配额不重新打开开关');
+quotaEditor.quotaPinned = true;
+assert(quotaEditor.candidate().quotaPinned, '编辑表单的置顶选择随计划保存');
+
+const pinned = newView();
+const mixed = initialData();
+mixed.checkIns = [
+  newItem({ id: 'daily', name: '日常', startDate: '2026-10-26' }),
+  newItem({ id: 'loose', name: '不置顶', startDate: '2026-10-26', frequency: 'weekly', quota: 3, quotaPinned: false }),
+  newItem({ id: 'pin-b', name: '配额第1次', startDate: '2026-10-26', frequency: 'weekly', quota: 3 }),
+  newItem({ id: 'fixed', name: '固定日期', startDate: '2026-10-26', quotaPinned: true }),
+  newItem({ id: 'pin-a', name: '配额甲', startDate: '2026-10-26', frequency: 'weekly', quota: 3 }),
+  newItem({ id: 'future-pin', name: '未来配额', startDate: '2026-11-02', frequency: 'weekly', quota: 3 }),
+  newItem({ id: 'paused-fixed', name: '暂停日常', paused: true }),
+  newItem({ id: 'paused-pin', name: '暂停配额', frequency: 'weekly', quota: 3, paused: true }),
+  newItem({ id: 'ended-pin', name: '结束配额', frequency: 'weekly', quota: 3, endedDate: '2026-10-25' })
+];
+pinned.data = mixed.checkIns.reduce((data, item) => engine.reduce(data, action('CHECKIN_SAVE', { checkIn: item })), initialData());
+const ids = items => Array.from(items, item => item.id).join(',');
+const storedIds = ids(pinned.data.checkIns);
+assert(ids(pinned.todayItems()) === 'pin-b,pin-a,daily,loose,fixed', '今日区配额稳定置顶，同级保持存储顺序，日期计划不参与置顶');
+assert(ids(pinned.active()) === 'pin-b,pin-a,future-pin,daily,loose,fixed', '全部计划中置顶配额稳定前置');
+assert(ids(pinned.otherDays()) === 'future-pin', '未来开始的置顶配额留在其他计划，不进入今日区');
+assert(ids(pinned.paused()) === 'paused-pin,paused-fixed' && !ids(pinned.active()).includes('paused'), '暂停配额只在已暂停分区置顶');
+assert(!ids(pinned.active()).includes('ended') && !ids(pinned.paused()).includes('ended'), '结束配额仍只在历史打卡中展示');
+assert(ids(pinned.data.checkIns) === storedIds, '排序不改写底层计划数组');
+assert(pinned.itemStatusFromView('pin-b').startsWith('置顶 · ') && !pinned.itemStatusFromView('fixed').startsWith('置顶'), '置顶标记随实际配额状态显示');
+// 模拟旧版本留下的编号标记；显示偏好不能触发重新解析。
+pinned.data.checkIns.find(item => item.id === 'pin-b').useRange = false;
+pinned.openDetail(pinned.data.checkIns.find(item => item.id === 'pin-b'));
+pinned.toggleQuotaPin(false);
+assert(pinned.selected().useRange === false, '置顶视图回调不重新解析旧计划的编号字段');
+assert(ids(pinned.todayItems()) === 'pin-a,daily,loose,pin-b,fixed' && !pinned.selected().quotaPinned, '详情取消置顶立即刷新列表，恢复非置顶项目原相对顺序');
+assert(pinned.modal === 'detail' && pinned.sheetShown && pinned.testToasts.at(-1) === '已取消置顶', '切换置顶保留详情页面并反馈结果');
+pinned.toggleQuotaPin(true);
+assert(ids(pinned.todayItems()) === 'pin-b,pin-a,daily,loose,fixed' && pinned.selected().quotaPinned, '重新开启置顶即时恢复排序');
+const beforeQuotaAction = ids(pinned.todayItems());
+update(pinned, 'CHECKIN_QUOTA_ADD', { id: 'pin-b', key: '2026-10-26' });
+assert(ids(pinned.todayItems()) === beforeQuotaAction, '完成次数打卡保持卡片原位');
+update(pinned, 'CHECKIN_QUOTA_REMOVE', { id: 'pin-b', key: '2026-10-26' });
+assert(ids(pinned.todayItems()) === beforeQuotaAction && ids(pinned.data.checkIns) === storedIds, '撤销次数打卡保持置顶与存储顺序');
 
 console.log('\n打卡视图回归通过：' + passed + ' 项。');
 

@@ -33,13 +33,33 @@ export class CheckInSchedule {
   frequency: CheckInFrequency = 'daily';
   weekdays: number[] = [];
   monthDays: number[] = [];
+  // 配额模式：0 = 固定星期 / 日期；>0 = 每周 / 每月完成次数。
+  quota: number = 0;
+  carryOver: boolean = false;
   static copy(value: CheckInSchedule): CheckInSchedule {
     const result = new CheckInSchedule();
     result.effectiveFrom = value.effectiveFrom || ''; result.startDate = value.startDate || '';
     result.frequency = value.frequency === 'weekly' || value.frequency === 'monthly' ? value.frequency : 'daily';
     result.weekdays = Array.isArray(value.weekdays) ? value.weekdays.filter((day: number): boolean => Number.isInteger(day) && day >= 0 && day <= 6) : [];
     result.monthDays = Array.isArray(value.monthDays) ? value.monthDays.filter((day: number): boolean => Number.isInteger(day) && day >= 1 && day <= 31) : [];
+    result.quota = typeof value.quota === 'number' && Number.isFinite(value.quota) ? Math.max(0, Math.floor(value.quota)) : 0;
+    result.carryOver = value.carryOver === true;
     return result;
+  }
+}
+
+export class CheckInEntry {
+  name: string = '';
+  completedAt: string = '';
+  backfilled: boolean = false;
+  advanced: boolean = false;
+  static copy(value: CheckInEntry): CheckInEntry {
+    const entry = new CheckInEntry();
+    entry.name = typeof value.name === 'string' ? value.name : '';
+    entry.completedAt = typeof value.completedAt === 'string' ? value.completedAt : '';
+    entry.backfilled = value.backfilled === true;
+    entry.advanced = value.advanced === true;
+    return entry;
   }
 }
 
@@ -53,6 +73,11 @@ export class CheckInItem {
   frequency: CheckInFrequency = 'daily';
   weekdays: number[] = [];
   monthDays: number[] = [];
+  // 配额模式：0 = 固定星期 / 日期；>0 = 每周 / 每月完成次数。
+  quota: number = 0;
+  carryOver: boolean = false;
+  // 仅次数配额计划使用：在打卡页优先展示；旧数据缺省开启，显式取消后持久保留。
+  quotaPinned: boolean = true;
   paused: boolean = false;
   deleted: boolean = false;
   autoIncrement: boolean = false;
@@ -67,6 +92,8 @@ export class CheckInItem {
   notes: string = '';
   createdAt: string = '';
   deletedDate: string = '';
+  // 结束打卡后收入历史打卡；空串表示仍在进行中。恢复时清空并闭合暂停区间。
+  endedDate: string = '';
   rangeUpdatedFor: string = '';
   // 未生成首期或手动重设数字后，从此日期起的首个有效周期使用当前名称。
   nameAnchorDate: string = '';
@@ -85,6 +112,10 @@ export class CheckInItem {
     item.frequency = value.frequency === 'weekly' || value.frequency === 'monthly' ? value.frequency : 'daily';
     item.weekdays = Array.isArray(value.weekdays) ? value.weekdays.slice() : [];
     item.monthDays = Array.isArray(value.monthDays) ? value.monthDays.slice() : [];
+    item.quota = typeof value.quota === 'number' && Number.isFinite(value.quota) ? Math.max(0, Math.floor(value.quota)) : 0;
+    item.carryOver = value.carryOver === true;
+    // 旧 showQuotaCard 控制首页展示，与打卡页置顶无关，不沿用其布尔值。
+    item.quotaPinned = value.quotaPinned !== false;
     item.paused = value.paused === true; item.deleted = value.deleted === true;
     item.autoIncrement = value.autoIncrement === true; item.useRange = value.useRange === true;
     item.rangeStart = typeof value.rangeStart === 'number' ? value.rangeStart : 1;
@@ -95,6 +126,7 @@ export class CheckInItem {
     item.confirmNext = false;
     item.notes = typeof value.notes === 'string' ? value.notes : '';
     item.createdAt = value.createdAt || ''; item.deletedDate = value.deletedDate || '';
+    item.endedDate = value.endedDate || '';
     item.rangeUpdatedFor = value.rangeUpdatedFor || '';
     item.nameAnchorDate = value.nameAnchorDate || '';
     item.pauses = Array.isArray(value.pauses) ? value.pauses.filter((entry: CheckInPause): boolean => !!entry).map((entry: CheckInPause): CheckInPause => CheckInPause.copy(entry)) : [];
@@ -120,6 +152,9 @@ export class CheckInRecord {
   completedAt: string = '';
   backfilled: boolean = false;
   advanced: boolean = false;
+  // 配额模式允许同一天多次完成：count 为当天次数，entries 保存每次名称与时间。
+  count: number = 0;
+  entries: CheckInEntry[] = [];
   // 删除日程只解除显示，不再把周期标为跳过。
   taskDetached: boolean = false;
   taskId: string = '';
@@ -143,6 +178,15 @@ export class CheckInRecord {
     record.completedAt = value.status === 'skipped' ? '' : (value.completedAt || ''); record.backfilled = value.backfilled === true;
     record.advanced = value.advanced === true; record.taskDetached = value.taskDetached === true || value.status === 'skipped';
     record.taskId = value.taskId || ''; record.generatedAt = value.generatedAt || '';
+    record.entries = Array.isArray(value.entries)
+      ? value.entries.filter((entry: CheckInEntry): boolean => !!entry).map((entry: CheckInEntry): CheckInEntry => CheckInEntry.copy(entry)) : [];
+    record.count = record.entries.length > 0 ? record.entries.length
+      : (typeof value.count === 'number' && Number.isFinite(value.count) ? Math.max(0, Math.floor(value.count)) : 0);
+    if (record.entries.length > 0) {
+      const last = record.entries[record.entries.length - 1];
+      record.name = last.name; record.completedAt = last.completedAt;
+      record.backfilled = last.backfilled; record.advanced = last.advanced;
+    }
     return record;
   }
 }
@@ -151,6 +195,34 @@ export class CheckInRange {
   start: number = 0;
   end: number = 0;
   constructor(start: number = 0, end: number = 0) { this.start = start; this.end = end; }
+}
+
+// 配额模式当前窗口的实时状态；主页卡片、打卡页和统计共用。
+export class CheckInQuotaStatus {
+  active: boolean = false;
+  paused: boolean = false;
+  windowStart: string = '';
+  windowEnd: string = '';
+  base: number = 0;
+  debtIn: number = 0;
+  target: number = 0;
+  completed: number = 0;
+  remaining: number = 0;
+  met: boolean = false;
+  carryOver: boolean = false;
+}
+
+export class CheckInQuotaWindow {
+  start: string = '';
+  end: string = '';
+  base: number = 0;
+  debtIn: number = 0;
+  target: number = 0;
+  completed: number = 0;
+  remaining: number = 0;
+  met: boolean = false;
+  paused: boolean = false;
+  entries: CheckInRecord[] = [];
 }
 
 export class CheckInStats {

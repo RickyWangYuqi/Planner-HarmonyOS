@@ -1,3 +1,4 @@
+import { SheetScrollFrame } from './SheetScrollFrame';
 import { AppAction, AppData } from '../model/PlanerModel';
 import { CheckInItem, CheckInRecord } from '../model/CheckInModel';
 import { isCheckInDate, validateCheckInAction } from '../model/CheckInEngine';
@@ -183,8 +184,7 @@ export struct CheckInHistoryRecord {
       .onClick(() => { this.pressedButton = ''; this.submit(); })
   }
 
-  build() {
-    Column() {
+  @Builder private sheetMainHeader() {
       Row({ space: 10 }) {
         HistoryBackButton({ palette: this.palette, label: '返回打卡详情', buttonId: 'checkin-history-back', onBack: () => this.onBack() })
         Column({ space: 4 }) {
@@ -194,15 +194,23 @@ export struct CheckInHistoryRecord {
         }.layoutWeight(1)
         IconButton({ icon: 'close', label: '关闭历史打卡', palette: this.palette, onTap: () => this.onClose() })
       }.width('100%').padding({ left: 16, right: 12, top: 14, bottom: 14 })
-      Divider().color(this.palette.border).opacity(0.6)
+  }
+
+  @Builder private sheetMainScroll(topInset: () => number) {
       Scroll(this.scroller) {
         Column({ space: 16 }) {
           MaterialSection({ palette: this.palette, viewportId: 'checkin-history-scroll', content: () => { this.contentSection(); } }).width('100%')
           MaterialSection({ palette: this.palette, viewportId: 'checkin-history-scroll', content: () => { this.statusSection(); } }).width('100%')
-        }.width('100%').padding({ left: 20, right: 20, top: 18, bottom: 24 }).constraintSize({ maxWidth: 680 })
+        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 18, bottom: 24 }).constraintSize({ maxWidth: 680 })
       }.id('checkin-history-scroll').width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
         .edgeEffect(EdgeEffect.Spring).onAreaChange(() => this.viewportChanged())
         .onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
+  }
+
+  build() {
+    Column() {
+      SheetScrollFrame({ palette: this.palette, viewportId: 'checkin-history-scroll',
+        header: () => { this.sheetMainHeader(); }, content: (topInset: () => number) => { this.sheetMainScroll(topInset); } }).width('100%').layoutWeight(1)
       Divider().color(this.palette.border).opacity(0.6)
       Column({ space: 8 }) {
         if (this.error || this.selectionError()) {

@@ -618,6 +618,27 @@ console.log('19) 聚焦输入仅滚动编辑器，位置vp与尺寸px正确换�
     '失焦或关闭后不再自动滚动，焦点保持逻辑不产生业务动作');
 }
 
+console.log('19b) 下穿标题后聚焦与错误定位避让真实标题高度');
+{
+  const { editor } = createEditor(initialData(), { testDensity: 3 });
+  editor.testNodes = new Map([
+    ['group-name', { getPositionToWindowWithTransform: () => ({y:140}), getMeasuredSize: () => ({height:132}) }],
+    ['task-editor-scroll', { getPositionToWindowWithTransform: () => ({y:100}), getMeasuredSize: () => ({height:900}) }],
+    ['task-editor-scroll-header', { getPositionToWindowWithTransform: () => ({y:100}), getMeasuredSize: () => ({height:204}) }]
+  ]);
+  editor.focusInput('group-name');
+  assert(editor.scroller.scrollCalls.at(-1).y === -36, '被固定标题遮住的输入按实际标题底边回滚，不当成可见');
+  editor.blurInput('group-name'); editor.aboutToDisappear();
+}
+{
+  const nodes = dateNodes();
+  nodes.set('task-editor-scroll-header', { getPositionToWindowWithTransform: () => ({y:150}), getMeasuredSize: () => ({height:204}) });
+  const { editor } = createEditor(initialData(), {section:'future', testDensity:3, testNodes:nodes});
+  editor.scroller.offsetY = 60; editor.dueDateScrollPending = true;
+  editor.scrollToDueDate();
+  assert(editor.scroller.scrollToCalls.at(-1).yOffset === 530, '截止日期校验定位留出68vp标题及12vp间距');
+  editor.aboutToDisappear();
+}
 console.log('20) 半模态实际窗口位置优先于内容区回调位置');
 {
   let rootTop = 300;
