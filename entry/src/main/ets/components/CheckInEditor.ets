@@ -646,14 +646,14 @@ export struct CheckInEditor {
             MaterialSection({ palette: this.palette, viewportId: 'checkin-editor-scroll', content: () => { this.groupSectionBody(); } }).width('100%')
           }
           MaterialSection({ palette: this.palette, viewportId: 'checkin-editor-scroll', content: () => { this.incrementSectionBody(); } }).width('100%')
-        }.width('100%').padding({ left: 16, right: 16, top: topInset() + 18, bottom: 24 }).constraintSize({ maxWidth: 680 }).clip(false)
+        }.width('100%').padding({ left: 16, right: 16, top: topInset() + (this.item.id ? 4 : 18), bottom: 24 }).constraintSize({ maxWidth: 680 }).clip(false)
       }.id('checkin-editor-scroll').width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
         .onAreaChange(() => this.viewportChanged()).onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
   }
 
   build() {
     Column() {
-      SheetScrollFrame({ palette: this.palette, viewportId: 'checkin-editor-scroll',
+      SheetScrollFrame({ palette: this.palette, fadeTail: this.item.id ? 6 : 24, viewportId: 'checkin-editor-scroll',
         header: () => { this.sheetMainHeader(); }, content: (topInset: () => number) => { this.sheetMainScroll(topInset); } }).width('100%').layoutWeight(1)
       Divider().color(this.palette.border).opacity(0.6)
       Column({ space: 8 }) {

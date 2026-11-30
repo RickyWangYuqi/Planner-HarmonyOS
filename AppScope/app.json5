@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.example.planerharmony",
     "vendor": "example",
-    "versionCode": 1400000,
-    "versionName": "1.4.0",
+    "versionCode": 1401000,
+    "versionName": "1.4.1",
     "buildVersion": "1",
     "debug": false,
     "icon": "$media:planer_icon",

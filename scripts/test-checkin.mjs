@@ -225,7 +225,7 @@ const resumedToday = run(pauses, 'CHECKIN_RESUME', { id: 'word' });
 assert(checkInTimeline(resumedToday, 'word')[0].key === '2026-08-25', '同日恢复重现本期');
 assert(!previewCheckInRecord(pauses, 'word', '2026-08-26') && checkInFutureTimeline(pauses, 'word').length === 0, '暂停中不生成任意未来建议或死循环扫描');
 pauses = next(pauses, '2026-08-28'); pauses = run(pauses, 'CHECKIN_RESUME', { id: 'word' });
-assert(record(pauses, '2026-08-28').name === '背单词309-318' && previewCheckInRecord(pauses, 'word', '2026-08-29').name === '背单词319-328', '暂停区间不消耗编号，恢复日继续下一有效周期');
+assert(record(pauses, '2026-08-28').name === '背单词299-308' && previewCheckInRecord(pauses, 'word', '2026-08-29').name === '背单词309-318', '暂停区间不消耗编号，恢复日继续下一有效周期');
 const pastPreview = previewCheckInRecord(missed, 'word', '2026-08-21');
 assert(pastPreview.name === '' && pastPreview.status === 'ready' && !pastPreview.generatedAt && checkInTimeline(missed, 'word').filter(value => !value.generatedAt && value.status !== 'completed').every(value => value.name === ''), '过去没有快照的周期只显示空内容，不伪造历史名称');
 assert(error(missed, 'CHECKIN_BACKFILL', { id: 'word', key: '2026-08-21' }), '过去无快照补卡必须填写真实当期内容');
@@ -837,5 +837,53 @@ for (const invalid of ['截断文件', '{}', '{"format":"planerharmony-backup","
   try { decodeBackup(invalid); } catch { failed = true; }
   assert(failed, '损坏、版本不支持或日程字段缺失时拒绝导入');
 }
+
+// 暂停首日和恢复日分别覆盖日、周、月节律及单值/区间。
+for (const schedule of [{ frequency:'daily' },{frequency:'weekly',weekdays:[1,2,3,6,0]},
+  {frequency:'monthly',monthDays:[28,29,30,1,2]}]) {
+  for (const ranges of [false,true]) {
+    for (const done of [false,true]) {
+      const config = item({...schedule,startDate:'2026-11-28',autoIncrement:true,
+        name:ranges?'单词01-10':'英语词根第28节',step:ranges?10:1});
+      let d = save(fresh(config.startDate),config);
+      d = next(d,'2026-11-29');
+      d = run(d,'CHECKIN_COMPLETE',{id:'word'});
+      d = next(d,'2026-11-30');
+      if (done) d = run(d,'CHECKIN_COMPLETE',{id:'word'});
+      const held = record(d,'2026-11-30').name;
+      const expected = done ? nextCheckInName(d.checkIns[0]) : held;
+      d = run(d,'CHECKIN_PAUSE',{id:'word'});
+      const same = run(d,'CHECKIN_RESUME',{id:'word'});
+      assert(task(same,'2026-11-30').text === held && task(same,'2026-11-30').completed === done,'同日恢复保留原周期');
+      d = run(next(normalizeData(JSON.parse(JSON.stringify(d))),'2026-12-01'),'CHECKIN_RESUME',{id:'word'});
+      const timeline = checkInTimeline(d,'word');
+      assert(timeline[0].name === expected && task(d,'2026-12-01').text === expected &&
+        timeline.some(r=>r.key==='2026-11-30')===done,'跨月恢复仅消耗已完成暂停期的编号');
+      const future = checkInFutureTimeline(d,'word',1)[0];
+      assert(future.name === nextCheckInName(d.checkIns[0]) && future.name === previewCheckInRecord(d,'word',future.key).name,
+        '下一期预览与时间线一致');
+      if (!done) {
+        const old = d.clone();
+        const stale = nextCheckInName(old.checkIns[0]);
+        old.checkIns[0].name = stale; old.checkIns[0].pauses[0].resumeNumberChecked = false;
+        record(old,'2026-12-01').name = stale; task(old,'2026-12-01').text = stale;
+        const fixedState = normalizeData(JSON.parse(JSON.stringify(old)));
+        assert(fixedState.checkIns[0].name === expected && task(fixedState,'2026-12-01').text === expected &&
+          JSON.stringify(normalizeData(fixedState)) === JSON.stringify(fixedState),'旧版已错位待办修复一次，重启稳定');
+      }
+    }
+  }
+}
+let booked = save(fresh(),item({name:'课程第1节',autoIncrement:true,step:1}));
+booked = run(booked,'CHECKIN_ADVANCE',{id:'word', key:'2026-08-28'});
+booked = run(booked,'CHECKIN_PAUSE',{id:'word'});
+booked = run(next(booked,'2026-08-26'),'CHECKIN_RESUME',{id:'word'});
+assert(task(booked,'2026-08-26').text==='课程第1节' && previewCheckInRecord(booked,'word','2026-08-29').name==='课程第6节',
+  '未来已提前完成的第5节占用其编号，恢复时不改提前快照');
+assert(task(next(next(booked,'2026-08-28'),'2026-08-29'),'2026-08-29').text === '课程第6节','提前快照到期后实生成与预览一致');
+let rest = save(fresh(),item({frequency:'weekly',weekdays:[1],name:'课程第1节',step:1,autoIncrement:true}));
+rest = run(next(run(rest,'CHECKIN_PAUSE',{id:'word'}),'2026-08-26'),'CHECKIN_RESUME',{id:'word'});
+assert(!task(rest,'2026-08-26') && task(next(rest,'2026-08-31'),'2026-08-31').text==='课程第1节',
+  '休息日恢复时等到下个有效日才发回编号');
 
 console.log(`打卡逻辑：${passed} 项通过。`);

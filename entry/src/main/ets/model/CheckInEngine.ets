@@ -492,8 +492,24 @@ function nameSnapshot(record: CheckInRecord, name: string): void {
 }
 
 function createRecord(item: CheckInItem, key: string, records: CheckInRecord[], periods: number = -1): CheckInRecord {
-  const record = new CheckInRecord(); const range = periods >= 0 ? rangeAfterPeriods(item, periods) : recommendedRange(item, records, key);
+  const record = new CheckInRecord(); let range = periods >= 0 ? rangeAfterPeriods(item, periods) : recommendedRange(item, records, key);
   const pattern = parseCheckInName(item.name);
+  // 提前完成的名称是快照。暂停压缩节律后，抵达该日期仍要跨过实际已用的编号。
+  const anchor = item.rangeUpdatedFor || item.nameAnchorDate || item.startDate;
+  if (item.autoIncrement && pattern.valid && item.pauses.some(p => !!p.to && p.from < p.to && p.to <= key)) {
+    for (const saved of records) {
+      if (saved.itemId !== item.id || !saved.advanced || saved.status !== 'completed' ||
+        saved.key < anchor || saved.key > key || (saved.key === anchor && item.rangeUpdatedFor)) continue;
+      const used = parseCheckInName(saved.name);
+      if (!used.valid || used.prefix !== pattern.prefix || used.suffix !== pattern.suffix || used.mode !== pattern.mode) continue;
+      const after = countPeriods(item, nextDay(saved.key), key);
+      const reservedEnd = used.end + after * item.step;
+      if (reservedEnd > range.end) {
+        const start = used.mode === 'single' ? reservedEnd : (after ? reservedEnd - item.step + 1 : used.start);
+        range = new CheckInRange(start, reservedEnd);
+      }
+    }
+  }
   const name = item.autoIncrement && pattern.valid ? formatCheckInName(pattern, range.start, range.end) : item.name;
   record.itemId = item.id; record.key = key; record.group = item.group; nameSnapshot(record, name);
   // 溢出的建议保留为待手改状态，绝不回退到上一期名称后自动生成。
@@ -819,8 +835,12 @@ export function applyCheckInAction(data: AppData, action: AppAction): void {
     return;
   }
   if (action.type === 'CHECKIN_RESUME') {
+    const open = item.pauses.find(p => !p.to);
     item.paused = false;
-    item.pauses.forEach((pause: CheckInPause): void => { if (!pause.to) pause.to = today; });
+    item.pauses.forEach((pause: CheckInPause): void => {
+      if (!pause.to) { pause.to = today; pause.resumeNumberChecked = true; }
+    });
+    if (open) resumeNumbering(data, item, open.from, today);
     syncCheckIns(data);
     if (item.quota === 0 && isCheckInDate(item, today)) {
       const currentRecord = recordFor(data, item.id, today);
@@ -904,12 +924,66 @@ function endCheckIn(data: AppData, item: CheckInItem): void {
   if (data.todayAnchorId && removedIds.includes(data.todayAnchorId)) data.todayAnchorId = null;
 }
 
+// 已收回的暂停首日不占编号。同日恢复仍沿用原快照；跨日恢复从首个有效日重新分配。
+function resumeNumbering(data: AppData, item: CheckInItem, from: string, today: string): void {
+  if (!item.autoIncrement || item.quota || from >= today) return;
+  const held = recordFor(data, item.id, from);
+  if (item.rangeUpdatedFor === from && held?.status === 'ready' && held.name === item.name) {
+    item.rangeUpdatedFor = '';
+    item.nameAnchorDate = today;
+  }
+  // 暂停期间已实际完成的提前快照仍占用其编号。
+  const pattern = parseCheckInName(item.name);
+  const completed = data.checkInRecords.filter(r => r.itemId === item.id && r.status === 'completed' &&
+    r.key >= from && r.key < today).sort((a, b) => b.key.localeCompare(a.key));
+  for (const record of completed) {
+    const saved = parseCheckInName(record.name);
+    if (saved.valid && saved.mode === pattern.mode && saved.prefix === pattern.prefix &&
+      saved.suffix === pattern.suffix && saved.end >= pattern.end && record.key >= item.rangeUpdatedFor) {
+      advanceCurrentName(item, record);
+      break;
+    }
+  }
+  refreshResumeProjections(data, item, today);
+}
+
+function refreshResumeProjections(data: AppData, item: CheckInItem, today: string): void {
+  for (const record of data.checkInRecords) {
+    if (record.itemId !== item.id || record.key < today || record.status === 'completed' ||
+      !isCheckInDate(item, record.key)) continue;
+    const next = createRecord(item, record.key, data.checkInRecords);
+    nameSnapshot(record, next.name);
+    record.status = next.name ? 'ready' : 'pending';
+  }
+}
+
+// 旧版可能已经写入多推进一期的待办。仅修正可从暂停首日快照精确重现的当前期。
+function repairResumeNumbering(data: AppData, item: CheckInItem): void {
+  const pause = item.pauses.filter(p => !!p.to).sort((a, b) => b.to.localeCompare(a.to))[0];
+  if (!pause || pause.resumeNumberChecked) return;
+  pause.resumeNumberChecked = true;
+  const today = actualDate(data);
+  if (item.paused || item.endedDate || item.quota || !item.autoIncrement || pause.from >= pause.to ||
+    item.rangeUpdatedFor !== today || !isCheckInDate(item, today) || countPeriods(item, pause.to, today) !== 1) return;
+  const held = recordFor(data, item.id, pause.from);
+  const current = recordFor(data, item.id, today);
+  if (held?.status !== 'ready' || current?.status !== 'ready' || !current.generatedAt || current.name !== item.name ||
+    item.schedules.some(s => s.effectiveFrom > pause.from && s.effectiveFrom <= today) ||
+    data.checkInRecords.some(r => r.itemId === item.id && r.key >= pause.from && r.key <= today && r.status === 'completed')) return;
+  const previous = CheckInItem.copy(item);
+  advanceCurrentName(previous, held);
+  if (nextCheckInName(previous) !== current.name) return;
+  nameSnapshot(current, held.name);
+  advanceCurrentName(item, current);
+  refreshResumeProjections(data, item, today);
+}
+
 // 恢复打卡：从今天（或今天之后的第一个有效周期）继续，闭合暂停区间后重新参与生成。
 function restoreCheckIn(data: AppData, item: CheckInItem): void {
   const today = actualDate(data);
   item.endedDate = '';
   item.paused = false;
-  item.pauses.forEach((pause: CheckInPause): void => { if (!pause.to) pause.to = today; });
+  item.pauses.forEach((pause: CheckInPause): void => { if (!pause.to) { pause.to = today; pause.resumeNumberChecked = true; } });
   syncCheckIns(data);
   const record = recordFor(data, item.id, today);
   if (record && record.status === 'ready') { record.taskDetached = false; ensureRecordTask(data, record); }
@@ -919,7 +993,7 @@ function restoredCheckIn(source: CheckInItem, today: string): CheckInItem {
   const item = CheckInItem.copy(source);
   item.endedDate = '';
   item.paused = false;
-  item.pauses.forEach((pause: CheckInPause): void => { if (!pause.to) pause.to = today; });
+  item.pauses.forEach((pause: CheckInPause): void => { if (!pause.to) { pause.to = today; pause.resumeNumberChecked = true; } });
   return item;
 }
 
@@ -995,6 +1069,7 @@ export function normalizeCheckIns(data: AppData, raw: AppData): void {
     keys.push(key); data.checkInRecords.push(record);
   });
   deletedIds.forEach((id: string): void => purgeCheckIn(data, id));
+  data.checkIns.forEach(item => repairResumeNumbering(data, item));
   // 关联日程按其自己的记录快照迁移文字，绝不套用已编辑的计划名称。
   const snapshots = new Map<string, CheckInRecord>();
   data.checkInRecords.forEach((record: CheckInRecord): void => { snapshots.set(record.itemId + '\u0000' + record.key, record); });

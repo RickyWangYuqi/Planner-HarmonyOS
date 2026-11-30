@@ -7,6 +7,7 @@ import { Materials } from '../theme/Appearance';
 @Component
 export struct SheetScrollFrame {
   @Prop palette: Palette = new Palette();
+  @Prop fadeTail: number = 24;
   @Prop viewportId: string = '';
   @State private headerHeight: number = 80;
   @BuilderParam header: () => void = this.emptyHeader;
@@ -22,14 +23,14 @@ export struct SheetScrollFrame {
 
   private headerStyle(): HdsNavigationTitleBarStyle {
     return { backgroundStyle: { backgroundColor: Color.Transparent,
-      maskExtraHeight: Math.max(24, this.headerHeight - 56 + 24) },
+      maskExtraHeight: Math.max(this.fadeTail, this.headerHeight - 56 + this.fadeTail) },
       contentStyle: { titleStyle: { mainTitleColor: this.palette.text } } };
   }
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       HdsNavigation() {
-        Column() { this.content(() => this.headerHeight + 24) }.width('100%').height('100%')
+        Column() { this.content(() => this.headerHeight + this.fadeTail) }.width('100%').height('100%')
       }.width('100%').height('100%').backgroundColor(Color.Transparent)
         .mode(NavigationMode.Stack).hideBackButton(true).hideToolBar(true)
         .titleBar({
@@ -42,7 +43,7 @@ export struct SheetScrollFrame {
           }, content: { title: { mainTitle: '' } }
         }).withTheme({ enableThemeColorMode: true }).titleMode(HdsNavigationTitleMode.MINI)
       // 仅半模态标题使用轻色可读性叠层，位于原生模糊之上、文字和按钮之下。
-      Column() {}.width('100%').height(this.headerHeight + 24)
+      Column() {}.width('100%').height(this.headerHeight + this.fadeTail)
         .linearGradient({ direction: GradientDirection.Bottom,
           colors: [[this.headerTint('80'), 0], [this.headerTint('38'), 0.55], [this.headerTint('00'), 1]] })
         .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')

@@ -361,7 +361,7 @@ export struct CheckInBackfill {
           Column({ space: 18 }) {
             MaterialSection({ palette: this.palette, viewportId: 'checkin-backfill-scroll', content: () => { this.calendarSection(); } }).width('100%')
             MaterialSection({ palette: this.palette, viewportId: 'checkin-backfill-scroll', content: () => { this.nameSection(); } }).width('100%')
-          }.width('100%').padding({ left: 16, right: 16, top: topInset() + 18, bottom: 40 }).constraintSize({ maxWidth: 680 }).clip(false)
+          }.width('100%').padding({ left: 16, right: 16, top: topInset() + 4, bottom: 40 }).constraintSize({ maxWidth: 680 }).clip(false)
         }.id('checkin-backfill-scroll').width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
           .onAreaChange(() => this.viewportChanged()).onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
         this.bottomFade()
@@ -370,7 +370,7 @@ export struct CheckInBackfill {
 
   build() {
     Column() {
-      SheetScrollFrame({ palette: this.palette, viewportId: 'checkin-backfill-scroll',
+      SheetScrollFrame({ palette: this.palette, fadeTail: 6, viewportId: 'checkin-backfill-scroll',
         header: () => { this.sheetMainHeader(); }, content: (topInset: () => number) => { this.sheetMainScroll(topInset); } }).width('100%').layoutWeight(1)
       Column({ space: 8 }) {
         if (this.error) Text(this.error).id('checkin-backfill-error').fontSize(13).fontColor(this.palette.danger).width('100%')

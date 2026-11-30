@@ -101,7 +101,7 @@ function makeClass(name, text, appended = '') {
   }
   globalThis.ComponentClass=${name};`;
   const context = vm.createContext({ ...modelApi, console, ScrollHeaderMotion, TouchType, HitTestMode: {Default:'default',None:'none'},
-    DismissReason: { PRESS_BACK: 0 },
+    DismissReason: { PRESS_BACK: 0, SLIDE_DOWN: 3 },
     display: { getDefaultDisplaySync() { if (displayFailure) throw new Error('Display unavailable'); return { refreshRate: 60, supportedRefreshRates: displayRates }; } },
     Date: class extends Date { static now() { return now; } },
     Palette: class {}, Scroller: class {
@@ -170,7 +170,6 @@ const view = makeClass('CheckInView', viewSource, `
   }
   listResizeFromView(_old,size) { ${callback(overview,'.onSizeChange((_old: SizeOptions, size: SizeOptions): void => {')} }
   timelineOptionsFromView() { return ${argumentsOf(timelineBuilder,'List({')[0]}; }
-  timelineNestingFromView() { return ${argumentsOf(timelineBuilder,'.nestedScroll(')[0]}; }
 `);
 const toggle = makeClass('CheckInToggleButton', toggleSource, `
   touchFromView(event) { ${callback(toggleSource,'.onTouch((event: TouchEvent): void => {')} }
@@ -466,7 +465,7 @@ console.log('8) 三级表单与时间线输入的焦点跟随只滚动本页控�
   for(const modal of ['editor','backfill','range']) {
     v.showModal(modal);v.focusedInput='field';v.ensureFocusedInputVisible();
   }
-  v.showModal('detail');v.focusedInput='checkin-timeline-name';v.testNodes.set('checkin-timeline-name',node(180,60));v.ensureFocusedInputVisible();
+  v.showModal('timeline');v.focusedInput='checkin-timeline-name';v.testNodes.set('checkin-timeline-name',node(180,60));v.ensureFocusedInputVisible();
   assert([v.editorScroller,v.backfillScroller,v.rangeScroller].every(scroller=>scroller.calls?.length===1 && scroller.calls[0][1]===48) && v.timelineScroller.calls?.[0][1]===72,
     '编辑、补卡、确认内容与时间线行内补卡分别滚动各自控制器');
   assert(!v.detailScroller.calls && !v.overviewScroller.calls,'焦点跟随不移动常驻详情和背景列表');
@@ -475,20 +474,11 @@ console.log('8) 三级表单与时间线输入的焦点跟随只滚动本页控�
 }
 {
   const v=newView();v.openDetail(v.data.checkIns[0]);v.sheetActive=true;v.focusedInput='checkin-timeline-name';
-  let outerOffset=0;let innerOffset=0;
-  const node=(top,height)=>({isAttached:()=>true,getPositionToWindowWithTransform:()=>({y:top()}),getMeasuredSize:()=>({height})});
-  v.detailScroller.currentOffset=()=>({yOffset:outerOffset});
-  v.detailScroller.scrollBy=(_x,y)=>{outerOffset=Math.min(outerOffset+y,180);};
-  v.timelineScroller.scrollBy=(_x,y)=>{innerOffset+=y;};
-  v.testNodes=new Map([['checkin-detail-scroll',node(()=>100,220)],
-    ['checkin-timeline-list',node(()=>280-outerOffset,440)],
-    ['checkin-timeline-name',node(()=>620-outerOffset-innerOffset,48)]]);
+  const node=(top,height)=>({isAttached:()=>true,getPositionToWindowWithTransform:()=>({y:top}),getMeasuredSize:()=>({height})});
+  v.testNodes=new Map([['checkin-detail-scroll',node(100,220)],['checkin-timeline-name',node(350,48)]]);
   v.ensureFocusedInputVisible();
-  assert(outerOffset===180 && innerOffset===0 && v.testFrames.length===1,
-    '键盘缩小外层视口后先把时间线移入可见区，下一帧再测量行内输入');
-  v.testFrames.shift().callback();
-  assert(innerOffset===230 && 620-outerOffset-innerOffset+48+54<=312,
-    '嵌套时间线按与外层视口交集滚动，同时保留名称输入和补卡按钮');
+  assert(v.detailScroller.calls?.at(-1)[1] > 0,'预览补卡输入只滚动详情页');
+  assert(!v.timelineScroller.calls,'预览没有内部滚动列表');
   v.blurInput('checkin-timeline-name');timers.flush();
 }
 {
@@ -510,11 +500,13 @@ console.log('9) 时间线实际列表参数、加载历史锚点与过期帧隔�
   const options=v.timelineOptionsFromView();const ordered=v.orderedTimeline();
   assert(options.scroller===v.timelineScroller && options.initialIndex===ordered.findIndex(record=>record.key===v.today())+1,
     'List实际挂载时间线专用控制器，初始索引含历史入口并定位今天');
-  const nesting=v.timelineNestingFromView();
-  assert(nesting.scrollForward==='parent-first' && nesting.scrollBackward==='self-first',
-    '实际List嵌套选项使向后先滚外层，向历史方向先滚时间线');
+  assert(timelineBuilder.includes('scrollBackward: NestedScrollMode.SELF_ONLY') && v.previewTimeline().length<=3 &&
+    v.previewTimeline().some(r=>r.key===v.today()),'独立列表无需嵌套滚动，预览限相邻周期');
+  v.showModal('timeline');
   const anchor=v.selectedTimeline.at(-1).key;const originalLength=v.selectedTimeline.length;const before=JSON.stringify(v.data);
   v.moreTimelineHistory();const pending=v.testFrames.at(-1);pending.callback();
+  let dismissed=false;v.dismissSheet({reason:3,dismiss:()=>{dismissed=true;}});
+  assert(!dismissed && v.modal==='timeline','列表下拉不会关闭时间线');
   const restored=v.timelineScroller.indexCalls?.at(-1);
   assert(v.selectedTimeline.length>originalLength && restored.index===v.orderedTimeline().findIndex(record=>record.key===anchor)+1 && restored.smooth===false && restored.align==='start',
     '加载更早记录后下一帧回到原最早记录，补入记录不会把阅读位置移到最开头');
@@ -522,7 +514,7 @@ console.log('9) 时间线实际列表参数、加载历史锚点与过期帧隔�
 }
 {
   const v=newView();for(const item of v.data.checkIns)item.startDate=modelApi.addDays(v.today(),-100);
-  v.openDetail(v.data.checkIns[0]);v.moreTimelineHistory();const pending=v.testFrames.at(-1);
+  v.openDetail(v.data.checkIns[0]);v.showModal('timeline');v.moreTimelineHistory();const pending=v.testFrames.at(-1);
   v.openDetail(v.data.checkIns[1]);pending.callback();
   assert(!v.timelineScroller.indexCalls, '加载历史期间切换计划后，旧帧不能滚动新计划同日期记录');
   v.moreTimelineHistory();const inDetail=v.testFrames.at(-1);v.showModal('backfill');inDetail.callback();

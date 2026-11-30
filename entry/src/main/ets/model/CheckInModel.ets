@@ -18,10 +18,12 @@ export class CheckInNamePattern {
   step: number = 1;
 }
 export class CheckInPause {
+  resumeNumberChecked: boolean = false;
   from: string = '';
   to: string = '';
   static copy(value: CheckInPause): CheckInPause {
     const result = new CheckInPause();
+    result.resumeNumberChecked = value.resumeNumberChecked === true;
     result.from = value.from || ''; result.to = value.to || '';
     return result;
   }

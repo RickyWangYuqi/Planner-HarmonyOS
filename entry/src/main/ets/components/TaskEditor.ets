@@ -899,7 +899,7 @@ export struct TaskEditor {
             this.dangerSection()
           }
           }
-        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 16, bottom: 24 })
+        }.width('100%').padding({ left: 20, right: 20, top: topInset() + (this.mode === 'move' ? 16 : 2), bottom: 24 })
           .alignItems(HorizontalAlign.Start)
       }.id('task-editor-scroll').layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)
         .onAreaChange(() => this.editorViewportChanged())
@@ -909,7 +909,7 @@ export struct TaskEditor {
 
   build() {
     Column({ space: 0 }) {
-      SheetScrollFrame({ palette: this.palette, viewportId: 'task-editor-scroll',
+      SheetScrollFrame({ palette: this.palette, fadeTail: this.mode === 'move' ? 24 : 6, viewportId: 'task-editor-scroll',
         header: () => { this.sheetMainHeader(); }, content: (topInset: () => number) => { this.sheetMainScroll(topInset); } }).width('100%').layoutWeight(1)
       Divider().color(this.palette.border)
       Row({ space: 12 }) {

@@ -4,7 +4,7 @@ import { window, display, FrameCallback } from '@kit.ArkUI';
 import { HdsNavigation, HdsNavigationTitleMode, HdsNavigationTitleBarStyle, ScrollEffectType, hdsMaterial } from '@kit.UIDesignKit';
 import { AppAction, AppData } from '../model/PlanerModel';
 import { CheckInItem, CheckInRecord, CheckInStats, CheckInQuotaStatus, CheckInQuotaWindow, CheckInEntry } from '../model/CheckInModel';
-import { checkInStats, checkInTimeline, checkInFutureTimeline, previewCheckInRecord, isCheckInDate, validateCheckInAction, quotaStatus, quotaTodayCount, checkInQuotaTimeline, checkInQuotaStats, isQuotaItem, quotaWindowStart } from '../model/CheckInEngine';
+import { checkInStats, checkInTimeline, checkInFutureTimeline, previewCheckInRecord, isCheckInDate, validateCheckInAction, quotaStatus, quotaTodayCount, checkInQuotaTimeline, checkInQuotaStats, isQuotaItem, quotaWindowStart, quotaWindowEnd } from '../model/CheckInEngine';
 import { realDateOf, addDays } from '../model/PlanerEngine';
 import { Palette } from '../theme/Theme';
 import { Materials, Motion, PlanerControlModifier, ButtonFeedback } from '../theme/Appearance';
@@ -154,6 +154,7 @@ export struct CheckInView {
   }
 
   private modalTitle(): string {
+    if (this.modal === 'timeline') return '完整时间线';
     if (this.modal === 'range') return '确认本期内容';
     if (this.modal === 'backfill') return '补卡';
     return this.selected().name;
@@ -309,7 +310,7 @@ export struct CheckInView {
     if (!this.sheetActive || !this.focusedInput) return;
     const uiContext = this.getUIContext();
     const input = uiContext.getFrameNodeById(this.focusedInput);
-    const viewportId = this.focusedInput === 'checkin-timeline-name' ? 'checkin-timeline-list' :
+    const viewportId = this.focusedInput === 'checkin-timeline-name' ? (this.modal === 'timeline' ? 'checkin-timeline-list' : 'checkin-detail-scroll') :
       (this.modal === 'editor' ? 'checkin-editor-scroll' :
         (this.modal === 'backfill' ? 'checkin-backfill-scroll' : 'checkin-range-scroll'));
     const viewport = uiContext.getFrameNodeById(viewportId);
@@ -322,24 +323,6 @@ export struct CheckInView {
     if (inputHeight <= 0 || viewportHeight <= 16) return;
     let visibleTop = this.sheetVisibleTop(viewportId, viewport.getPositionToWindowWithTransform().y + 8);
     let visibleBottom = viewport.getPositionToWindowWithTransform().y + viewportHeight - 8;
-    if (timelineInput) {
-      const outer = uiContext.getFrameNodeById('checkin-detail-scroll');
-      if (outer && outer.isAttached()) {
-        const outerTop = this.sheetVisibleTop('checkin-detail-scroll', outer.getPositionToWindowWithTransform().y + 8);
-        const outerBottom = outer.getPositionToWindowWithTransform().y + uiContext.px2vp(outer.getMeasuredSize().height) - 8;
-        // 先把嵌套时间线移入外层可见区，再按两个视口的交集滚动行内输入。
-        if (visibleTop > outerTop + 0.5) {
-          const previousOffset = this.detailScroller.currentOffset().yOffset;
-          this.detailScroller.scrollBy(0, visibleTop - outerTop);
-          if (Math.abs(this.detailScroller.currentOffset().yOffset - previousOffset) > 0.5) {
-            this.scheduleFocusedInputScroll();
-            return;
-          }
-        }
-        visibleTop = Math.max(visibleTop, outerTop);
-        visibleBottom = Math.min(visibleBottom, outerBottom);
-      }
-    }
     let distance = 0;
     if (inputHeight > visibleBottom - visibleTop) distance = inputTop - visibleTop;
     else if (inputTop + inputHeight > visibleBottom) distance = inputTop + inputHeight - visibleBottom;
@@ -348,7 +331,7 @@ export struct CheckInView {
   }
 
   private activeScroller(): Scroller {
-    if (this.focusedInput === 'checkin-timeline-name') return this.timelineScroller;
+    if (this.focusedInput === 'checkin-timeline-name') return this.modal === 'timeline' ? this.timelineScroller : this.detailScroller;
     if (this.modal === 'editor') return this.editorScroller;
     if (this.modal === 'backfill') return this.backfillScroller;
     return this.modal === 'range' ? this.rangeScroller : this.detailScroller;
@@ -566,6 +549,7 @@ export struct CheckInView {
   private backToDetail(): void { this.showModal('detail'); }
 
   private dismissSheet(action: DismissSheetAction): void {
+    if (this.modal === 'timeline' && action.reason === DismissReason.SLIDE_DOWN) return;
     if (action.reason === DismissReason.PRESS_BACK && this.selectedId && this.modal !== 'detail') {
       this.backToDetail();
     } else action.dismiss();
@@ -682,6 +666,16 @@ export struct CheckInView {
     return this.selectedTimeline.slice().reverse().concat(this.selectedFutureTimeline);
   }
 
+  private previewTimeline(): CheckInRecord[] {
+    const today = this.today();
+    const previous = this.selectedTimeline.find(r => r.key < today);
+    const current = this.selectedTimeline.find(r => r.key === today);
+    const rows: CheckInRecord[] = [];
+    if (previous) rows.push(previous);
+    if (current) rows.push(current);
+    return rows.concat(this.selectedFutureTimeline.slice(0, 1));
+  }
+
   private timelineAnchorIndex(): number {
     const records = this.orderedTimeline();
     const index = records.findIndex((record: CheckInRecord): boolean => record.key >= this.today());
@@ -694,7 +688,7 @@ export struct CheckInView {
     const anchor = this.selectedTimeline[this.selectedTimeline.length - 1]?.key || '';
     this.timelineLimit += 60;
     this.getUIContext().postFrameCallback(new CheckInFocusFrame((): void => {
-      if (!this.sheetShown || this.modal !== 'detail' || this.selectedId !== targetId) return;
+      if (!this.sheetShown || this.modal !== 'timeline' || this.selectedId !== targetId) return;
       const index = this.orderedTimeline().findIndex((record: CheckInRecord): boolean => record.key === anchor);
       if (index >= 0) this.timelineScroller.scrollToIndex(index + 1, false, ScrollAlign.START);
     }));
@@ -920,7 +914,7 @@ export struct CheckInView {
     }.width('100%').padding({ left: 20, right: 16, top: 20, bottom: 14 })
   }
 
-  @Builder private recordRow(key: string) {
+  @Builder private recordRow(key: string, full: boolean = false) {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
         Text(this.timelineRecord(key).key).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.text).layoutWeight(1)
@@ -928,7 +922,7 @@ export struct CheckInView {
       }.width('100%')
       Text(this.snapshotContentText(key)).fontSize(16).fontColor(this.palette.text).width('100%').lineHeight(23)
       if (this.timelineRecord(key).completedAt) Text('完成于 ' + this.completedTime(this.timelineRecord(key))).fontSize(12).fontColor(this.palette.textSoft).width('100%')
-      if (this.timelineDraftKey === key && !this.timelineRecord(key).name) {
+      if (full === (this.modal === 'timeline') && this.timelineDraftKey === key && !this.timelineRecord(key).name) {
         TextInput({ text: this.timelineDraftName, placeholder: '填写这一天的实际打卡内容' })
           .id('checkin-timeline-name').width('100%').height(48).maxLength(120).fontSize(15)
           .fontColor(this.palette.text).backgroundColor(Materials.input(this.palette)).borderRadius(12)
@@ -955,7 +949,26 @@ export struct CheckInView {
     }.id('checkin-record-' + key).width('100%').padding(16).accessibilityText(key)
   }
 
-  @Builder private timelineList() {
+  @Builder private timelineHeading() {
+    Button({ type: ButtonType.Normal, stateEffect: false }) {
+      Row({ space: 10 }) {
+        PlanerIcon({ icon: 'history', iconSize: 19, color: this.palette.accent })
+        Text('打卡时间线').layoutWeight(1).fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.palette.text)
+        Text('查看完整时间线').fontSize(13).fontColor(this.palette.accent)
+        PlanerIcon({ icon: 'right', iconSize: 14, color: this.palette.accent })
+      }.width('100%').padding({ left: 14, right: 14 })
+    }.id('checkin-open-timeline').width('100%').height(48).borderRadius(14)
+      .attributeModifier(new PlanerControlModifier(this.palette, false, false, false))
+      .accessibilityText('查看完整打卡时间线')
+      .scale({ x: ButtonFeedback.scale(this.pressedButton, 'checkin-open-timeline'), y: ButtonFeedback.scale(this.pressedButton, 'checkin-open-timeline') })
+      .onTouch((event: TouchEvent) => this.buttonTouch('checkin-open-timeline', event))
+      .onClick(() => {
+        this.timelineDraftKey = ''; this.timelineDraftName = '';
+        this.showModal('timeline');
+      })
+  }
+
+  @Builder private timelineList(topInset: () => number) {
     List({ space: 12, scroller: this.timelineScroller, initialIndex: this.timelineAnchorIndex() }) {
       ListItem() {
         Row() {
@@ -968,7 +981,7 @@ export struct CheckInView {
       }
       ForEach(this.orderedTimeline(), (record: CheckInRecord) => {
         ListItem() {
-          MaterialSection({ palette: this.palette, viewportId: 'checkin-timeline-list', content: () => { this.recordRow(record.key); } })
+          MaterialSection({ palette: this.palette, viewportId: 'checkin-timeline-list', content: () => { this.recordRow(record.key, true); } })
         }
       }, (record: CheckInRecord): string => record.itemId + ':' + record.key)
       ListItem() {
@@ -980,8 +993,10 @@ export struct CheckInView {
           }
         }.width('100%').height(44).justifyContent(FlexAlign.Center)
       }
-    }.id('checkin-timeline-list').width('100%').height(440).scrollBar(BarState.Auto)
-      .edgeEffect(EdgeEffect.Spring).nestedScroll({ scrollForward: NestedScrollMode.PARENT_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+    }.id('checkin-timeline-list').width('100%').height('100%').scrollBar(BarState.Auto)
+      .contentStartOffset(topInset()).contentEndOffset(12)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      .nestedScroll({ scrollForward: NestedScrollMode.SELF_ONLY, scrollBackward: NestedScrollMode.SELF_ONLY })
       .onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
       .onAreaChange(() => EditorMaterialRefresh.request(this.getUIContext()))
   }
@@ -1030,7 +1045,28 @@ export struct CheckInView {
   }
 
   private quotaTimelineForSelected(): CheckInQuotaWindow[] {
-    return this.selectedId ? checkInQuotaTimeline(this.data, this.selectedId) : [];
+    const plan = this.selected();
+    const windows = checkInQuotaTimeline(this.data, plan.id, Number.MAX_SAFE_INTEGER).reverse();
+    if (!plan.paused && !plan.endedDate && !plan.deleted) {
+      const following = addDays(quotaWindowEnd(plan, this.today()), 1);
+      const next = new CheckInQuotaWindow();
+      next.start = quotaWindowStart(plan, following < plan.startDate ? plan.startDate : following);
+      next.end = quotaWindowEnd(plan, next.start);
+      next.base = plan.quota;
+      windows.push(next);
+    }
+    return windows;
+  }
+
+  private quotaPreview(): CheckInQuotaWindow[] {
+    const current = quotaWindowStart(this.selected(), this.today());
+    const windows = this.quotaTimelineForSelected();
+    return windows.filter(w => w.start < current).slice(-1).concat(windows.filter(w => w.start >= current).slice(0, 2));
+  }
+
+  private quotaAnchor(windows: CheckInQuotaWindow[]): number {
+    const index = windows.findIndex(w => w.end >= this.today());
+    return index >= 0 ? index : Math.max(0, windows.length - 1);
   }
 
   @Builder private quotaButtonContent(label: string, id: string, tap: () => void, fontSize: number, width: number, height: number, kind: string) {
@@ -1110,11 +1146,11 @@ export struct CheckInView {
     Column({ space: 7 }) {
       Row({ space: 8 }) {
         Text(quotaWindow.start + ' – ' + quotaWindow.end).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.text).layoutWeight(1)
-        Text(quotaWindow.completed + '/' + quotaWindow.target + ' ' + this.windowStatus(quotaWindow))
+        Text(quotaWindow.start > this.today() ? '下期目标 · ' + quotaWindow.base + ' 次' : quotaWindow.completed + '/' + quotaWindow.target + ' ' + this.windowStatus(quotaWindow))
           .fontSize(12).fontColor(this.windowColor(quotaWindow))
       }.width('100%')
       if (quotaWindow.debtIn > 0) Text('含补 ' + quotaWindow.debtIn + ' 次').fontSize(11).fontColor(this.palette.textSoft).width('100%')
-      if (quotaWindow.entries.length === 0) {
+      if (quotaWindow.entries.length === 0 && quotaWindow.start <= this.today()) {
         Text('本期暂无完成').fontSize(12).fontColor(this.palette.textFaint).width('100%')
       } else {
         ForEach(quotaWindow.entries, (record: CheckInRecord) => {
@@ -1183,12 +1219,12 @@ export struct CheckInView {
           MaterialSection({ palette: this.palette, viewportId: 'checkin-quota-detail-scroll', content: () => { this.quotaSummarySection(); } })
           MaterialSection({ palette: this.palette, viewportId: 'checkin-quota-detail-scroll', content: () => { this.quotaManagementSection(); } })
           Column({ space: 12 }) {
-            Text('本期记录').fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.text).width('100%')
-            ForEach(this.quotaTimelineForSelected(), (windowItem: CheckInQuotaWindow) => {
+            this.timelineHeading()
+            ForEach(this.quotaPreview(), (windowItem: CheckInQuotaWindow) => {
               this.quotaWindowRow(windowItem)
             }, (windowItem: CheckInQuotaWindow): string => windowItem.start + ':' + windowItem.completed + ':' + windowItem.target)
           }.width('100%')
-        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 16, bottom: 24 })
+        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 2, bottom: 24 })
       }.id('checkin-quota-detail-scroll').width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
         .onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
@@ -1197,7 +1233,7 @@ export struct CheckInView {
 
   @Builder private quotaDetailBody() {
     Column() {
-      SheetScrollFrame({ palette: this.palette, viewportId: 'checkin-quota-detail-scroll',
+      SheetScrollFrame({ palette: this.palette, fadeTail: 6, viewportId: 'checkin-quota-detail-scroll',
         header: () => { this.sheetQuotaDetailBodyHeader(); }, content: (topInset: () => number) => { this.sheetQuotaDetailBodyScroll(topInset); } }).width('100%').layoutWeight(1)
     }.width('100%').height('100%')
   }
@@ -1214,13 +1250,15 @@ export struct CheckInView {
           if (!this.selected().deleted && !this.selected().endedDate) {
             MaterialSection({ palette: this.palette, viewportId: 'checkin-detail-scroll', content: () => { this.managementSection(); } })
           }
-          Text('打卡时间线').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.palette.text).width('100%')
-          if (this.records().length === 0) {
+          this.timelineHeading()
+          if (this.previewTimeline().length === 0) {
             MaterialSection({ palette: this.palette, viewportId: 'checkin-detail-scroll', content: () => { this.emptyHistory(); } })
           }
-          this.timelineList()
+          ForEach(this.previewTimeline(), (record: CheckInRecord) => {
+            MaterialSection({ palette: this.palette, viewportId: 'checkin-detail-scroll', content: () => { this.recordRow(record.key); } })
+          }, (record: CheckInRecord): string => record.itemId + ':' + record.key)
           if (this.actionError) Text(this.actionError).fontSize(13).fontColor(this.palette.danger).width('100%')
-        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 16, bottom: 24 }).constraintSize({ maxWidth: 680 })
+        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 2, bottom: 24 }).constraintSize({ maxWidth: 680 })
       }.id('checkin-detail-scroll').width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
         .onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
         .onAreaChange(() => EditorMaterialRefresh.request(this.getUIContext()))
@@ -1228,7 +1266,7 @@ export struct CheckInView {
 
   @Builder private detailBody() {
     Column() {
-      SheetScrollFrame({ palette: this.palette, viewportId: 'checkin-detail-scroll',
+      SheetScrollFrame({ palette: this.palette, fadeTail: 6, viewportId: 'checkin-detail-scroll',
         header: () => { this.sheetDetailBodyHeader(); }, content: (topInset: () => number) => { this.sheetDetailBodyScroll(topInset); } }).width('100%').layoutWeight(1)
     }.width('100%').height('100%')
   }
@@ -1284,8 +1322,30 @@ export struct CheckInView {
     }.width('100%').height('100%')
   }
 
+  @Builder private fullTimelineContent(topInset: () => number) {
+    Column() {
+      if (this.selected().quota > 0) {
+        List({ space: 12, initialIndex: this.quotaAnchor(this.quotaTimelineForSelected()) }) {
+          ForEach(this.quotaTimelineForSelected(), (w: CheckInQuotaWindow) => {
+            ListItem() { this.quotaWindowRow(w) }
+          }, (w: CheckInQuotaWindow): string => w.start + ':' + w.completed + ':' + w.target)
+        }.width('100%').height('100%')
+          .contentStartOffset(topInset()).contentEndOffset(12)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+          .nestedScroll({ scrollForward: NestedScrollMode.SELF_ONLY, scrollBackward: NestedScrollMode.SELF_ONLY })
+      } else {
+        this.timelineList(topInset)
+      }
+    }.width('100%').height('100%').padding({ left: 20, right: 20 })
+      .constraintSize({ maxWidth: 680 })
+  }
+
   @Builder private subpageBody() {
-    if (this.modal === 'editor') {
+    if (this.modal === 'timeline') {
+      SheetScrollFrame({ palette: this.palette, viewportId: 'checkin-full-timeline', fadeTail: 6,
+        header: () => { this.modalHeader(); }, content: (inset: () => number) => { this.fullTimelineContent(inset); } })
+        .width('100%').height('100%')
+    } else if (this.modal === 'editor') {
       CheckInEditor({ item: this.editorItem, data: this.data, palette: this.palette, scroller: this.editorScroller,
         isSubpage: !!this.selectedId, progressKey: this.progressKey, onBack: () => this.backToDetail(),
         onInputFocus: (id: string): void => this.focusInput(id), onInputBlur: (id: string): void => this.blurInput(id),

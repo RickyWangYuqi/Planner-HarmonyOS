@@ -321,7 +321,7 @@ export struct SettingsView {
           }.width('100%')
           this.helpSettings()
         }
-      }.padding({ left: ResponsiveLayout.gutter(this.windowWidth), right: ResponsiveLayout.gutter(this.windowWidth), top: this.safeTop + 56, bottom: 100 }).width('100%')
+      }.padding({ left: ResponsiveLayout.gutter(this.windowWidth), right: ResponsiveLayout.gutter(this.windowWidth), top: this.safeTop + 56 + (this.section === '日程偏好' || this.section === '外观主题' ? 20 : 0), bottom: 100 }).width('100%')
         .constraintSize({ maxWidth: 1184 })
         .onAreaChange((_old: Area, area: Area) => { this.headerMotion.setContent(Number(area.height)); this.headerMotion.read(this.scroller); })
     }.id('settings-scroll').width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
