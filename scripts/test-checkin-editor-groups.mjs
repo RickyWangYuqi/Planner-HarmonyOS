@@ -61,8 +61,8 @@ function fresh() {
 function make(data = fresh(), item = new checkInModel.CheckInItem()) {
   const editor = new context.Editor(); editor.animations = 0; editor.saved = [];
   editor.data = data; editor.item = item; editor.palette = { accent: 'accent', textSoft: 'soft' };
-  editor.onSave = (candidate, progress) => {
-    const action = Object.assign(new model.AppAction('CHECKIN_SAVE'), { checkIn: candidate, progress });
+  editor.onSave = (candidate, progress, key = '') => {
+    const action = Object.assign(new model.AppAction('CHECKIN_SAVE'), { checkIn: candidate, progress, key });
     const error = checkInEngine.validateCheckInAction(editor.data, action);
     if (error) return error;
     editor.data = engine.reduce(editor.data, action); editor.saved.push(candidate); return '';
@@ -148,4 +148,16 @@ assert(futureProgress.data.todayTasks.length === 0 && futureProgress.data.future
 const futureComplete = make(futureProgress.data, futureProgress.data.checkIns[0].clone());
 futureComplete.startDate = '2026-10-28'; futureComplete.changeProgress(100); futureComplete.save();
 assert(futureComplete.data.todayTasks.length === 0 && futureComplete.data.checkInRecords.some(record => record.key === '2026-10-28' && record.status === 'completed' && record.advanced), '未来首期编辑到100%记录提前完成，仍隔离日程列表');
+const movedFromHome = make(savedProgressData, savedProgressData.checkIns[0].clone());
+movedFromHome.progressKey = '2026-10-27';
+movedFromHome.startDate = '2026-10-29'; movedFromHome.progressTargetChanged();
+movedFromHome.changeProgressEnabled(true); movedFromHome.changeProgress(60); movedFromHome.save();
+assert(movedFromHome.progressDate === '2026-10-29' && !movedFromHome.data.todayTasks.length &&
+  movedFromHome.data.checkInRecords.some(r => r.key === '2026-10-29' && r.progress === 60),
+  '从首页的今日待办编辑开始日，指定日期随新首期移动并保存进度');
+const changedMode = make(savedProgressData, savedProgressData.checkIns[0].clone());
+changedMode.changeProgressEnabled(true); changedMode.changeProgress(60);
+changedMode.frequency = 'weekly'; changedMode.quotaMode = true; changedMode.progressTargetChanged(); changedMode.save();
+assert(!changedMode.progressDate && !changedMode.error && changedMode.data.checkIns[0].quota === 3 &&
+  !changedMode.data.checkInRecords.length, '改过进度再选按次数，不提交隐藏值也不阻止保存');
 console.log(`\n打卡分组与进度表单回归：${passed} 项断言通过。`);

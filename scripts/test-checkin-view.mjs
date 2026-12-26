@@ -98,6 +98,7 @@ function compileComponent(source, name, filename, appended = '', extraContext = 
   return { ComponentClass: context.ComponentClass, watches };
 }
 const view = compileComponent(viewSource, 'CheckInView', viewPath, '\n' +
+  viewSource.slice(viewSource.indexOf('  private quotaTimelineForSelected('), viewSource.indexOf('  private quotaAnchor(')) +
   'getUIContext() { return { postFrameCallback: frame => frame.callback(), animateTo: (options, change) => { this.testAnimations = (this.testAnimations || 0) + 1; change(); if (options.onFinish) options.onFinish(); }, getPromptAction: () => ({ showToast: (options) => { (this.testToasts ||= []).push(options.message); }, showDialog: async () => { this.testDialogs = (this.testDialogs || 0) + 1; return { index: this.testDialogIndex ?? 1 }; } }) }; }\n' +
   'metricFromView(scope, field) { return ' + textExpression('metric') + '; }\n' +
   'totalFromView(scope) { return ' + textExpression('statsContent') + '; }\n' +
@@ -564,13 +565,14 @@ function indexMethod(name) {
   return indexSource.slice(match.index, end + '\n  }'.length);
 }
 const indexContext = vm.createContext({
+  FormSync: { addRequested: false }, TransferInbox: { pending: [] },
   ...model, ...engine, ...checkInEngine,
   todayKey: () => '2026-10-26',
   Motion: { theme: () => ({}), spring: () => ({}) },
   console: { warn() {}, error() {} }
 });
 const indexClassSource = 'class IndexForegroundHarness {\n' +
-  ['foregroundChanged', 'adoptExternalChange', 'checkDate', 'dispatch', 'persist'].map(indexMethod).join('\n') +
+  ['foregroundChanged', 'handleWidgetAdd', 'adoptExternalChange', 'checkDate', 'dispatch', 'persist'].map(indexMethod).join('\n') +
   '\n}\nglobalThis.IndexForegroundHarness = IndexForegroundHarness;';
 vm.runInContext(transpile(indexClassSource, indexPath), indexContext, { filename: indexPath });
 function newIndexForeground() {
@@ -615,6 +617,18 @@ function newIndexForeground() {
   return result;
 }
 const flushMicrotasks = () => new Promise(resolve => setImmediate(resolve));
+const widgetPage = newIndexForeground();
+const opens = [];
+widgetPage.navigate = page => opens.push(page);
+widgetPage.openEditor = section => opens.push(section);
+indexContext.FormSync.addRequested = true;
+widgetPage.handleWidgetAdd();
+assert(!opens.length && !indexContext.FormSync.addRequested, '卡片新增不会覆盖已经打开的编辑面板');
+widgetPage.sheetShown = widgetPage.checkInSheetShown = false;
+indexContext.FormSync.addRequested = true;
+widgetPage.handleWidgetAdd();
+widgetPage.handleWidgetAdd();
+assert(opens.join(',') === '0,today', '卡片新增请求只打开一次当日日程表单');
 const foreground = newIndexForeground();
 let cardData = engine.reduce(initialData(), action('CHECKIN_SAVE', { checkIn: newItem() }));
 cardData = engine.reduce(cardData, action('CHECKIN_COMPLETE', { id: 'reading', key: '2026-10-26' }));
@@ -737,5 +751,20 @@ assert(ids(pinned.todayItems()) === beforeQuotaAction, '完成次数打卡保持
 update(pinned, 'CHECKIN_QUOTA_REMOVE', { id: 'pin-b', key: '2026-10-26' });
 assert(ids(pinned.todayItems()) === beforeQuotaAction && ids(pinned.data.checkIns) === storedIds, '撤销次数打卡保持置顶与存储顺序');
 
+const converted = newView();
+const quotaFields = {name:'课01',step:1,autoIncrement:true,startDate:'2026-10-26',frequency:'weekly',quota:3};
+update(converted,'CHECKIN_SAVE',{checkIn:newItem(quotaFields)});
+update(converted,'CHECKIN_QUOTA_ADD',{id:'reading'});
+update(converted,'CHECKIN_QUOTA_ADD',{id:'reading'});
+update(converted,'CHECKIN_SAVE',{checkIn:Object.assign(converted.data.checkIns[0].clone(),{frequency:'daily',quota:0})});
+converted.openDetail(converted.data.checkIns[0]);
+assert(!converted.todayItems().length && !converted.completed().length && converted.recordStatusFromView('2026-10-26') === '次数记录' &&
+  converted.recordContentFromView('2026-10-26') === '按次数完成 2 次 · 课01、课02',
+  '转固定打卡时保留全部次数明细，不显示今日固定撤销');
+const upcoming = newView();
+update(upcoming,'CHECKIN_SAVE',{checkIn:newItem({...quotaFields,startDate:'2026-10-28'})});
+upcoming.openDetail(upcoming.data.checkIns[0]);
+assert(upcoming.quotaPreview()[0].start==='2026-10-26' && upcoming.quotaPreview()[0].base===3 &&
+  !upcoming.todayItems().length,'本周稍后才开始的配额预告本周首期，未到开始日不可操作');
 console.log('\n打卡视图回归通过：' + passed + ' 项。');
 

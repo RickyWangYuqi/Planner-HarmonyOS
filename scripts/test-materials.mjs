@@ -90,6 +90,8 @@ assert(control(true, false, true, undefined, true, true).values.systemMaterial =
   '白卡上下文不覆盖强调态与危险态原有材质赋色');
 assert(Materials.toolbar(palette).options.materialColor === '#122e7cf6', '高档底栏保留轻主题色');
 assert(Materials.button(palette).options.materialColor === 'transparent', '历史返回按钮高档保留通透材质');
+assert(Materials.button(palette).options.lightEffect && Materials.button(palette,false).options.lightEffect===null,
+  '仅滑块关闭系统高光，普通按钮仍保留原有效果');
 const highSheet = Materials.sheetMaterial(palette);
 assert([0, 1, 2, 3, 4].includes(highSheet.options.style) && /^#[0-9a-f]{2}ffffff$/i.test(highSheet.options.materialColor) &&
   parseInt(highSheet.options.materialColor.slice(1, 3), 16) > 0 && parseInt(highSheet.options.materialColor.slice(1, 3), 16) < 255,

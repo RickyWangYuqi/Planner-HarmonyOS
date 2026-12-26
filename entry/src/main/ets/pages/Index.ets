@@ -298,7 +298,8 @@ struct Index {
       this.checkDate();
       this.dispatch(new AppAction('CHECKIN_SYNC'));
       this.restoreAnchor();
-      this.initializeTutorial(TransferInbox.pending.length === 0);
+      this.initializeTutorial(TransferInbox.pending.length === 0 && !FormSync.addRequested);
+      this.handleWidgetAdd();
       this.receiveTransfers();
       // 启动时先与桌面卡片对齐一次：卡片可能停在上次退出前的状态。
       this.syncForm();
@@ -467,6 +468,17 @@ struct Index {
     this.checkDate();
     if (this.ready) this.dispatch(new AppAction('CHECKIN_SYNC'));
     this.syncForm();
+    this.handleWidgetAdd();
+  }
+
+  private handleWidgetAdd(): void {
+    if (!this.ready || !FormSync.addRequested) return;
+    FormSync.addRequested = false;
+    // 保护尚未提交的编辑草稿，复用正常的新增入口和所选日期。
+    if (this.sheetShown || this.checkInSheetShown || this.tutorialShown || this.backupBusy ||
+      this.importing || TransferInbox.pending.length > 0) return;
+    if (this.page !== 0) this.navigate(0);
+    this.openEditor('today');
   }
 
   // 系统深色开关变化：应用内立即换色，跟随系统时同步把新配色推给桌面卡片。
@@ -817,11 +829,15 @@ struct Index {
     const preview: CheckInRecord | undefined = previewCheckInRestore(this.data, item.id);
     const next = preview && preview.name ? '「' + preview.name + '」' : '需在详情中调整的下一期内容';
     const when = preview && preview.key ? preview.key : realDateOf(this.data);
+    const message = item.quota > 0 ?
+      '恢复后继续按' + (item.frequency === 'weekly' ? '每周 ' : '每月 ') + item.quota +
+        ' 次打卡，保留已完成的次数。跨期恢复不结转结束前的欠账。确定恢复吗？' :
+      '将于 ' + when + ' 继续生成 ' + next + '，结束期间不占周期。计划已结束的周期记录全部保留。确定恢复吗？';
     let accepted = false;
     try {
       const result = await this.getUIContext().getPromptAction().showDialog(Materials.confirmation(this.palette, {
         title: '恢复打卡',
-        message: '将于 ' + when + ' 继续生成 ' + next + '，结束期间不占周期。计划已结束的周期记录全部保留。确定恢复吗？',
+        message: message,
         buttons: [{ text: '取消', color: this.palette.textSoft }, { text: '恢复', color: this.palette.accent }]
       }));
       accepted = result.index === 1;
@@ -865,6 +881,15 @@ struct Index {
       console.error('打开确认对话框失败：' + String(error));
     }
     if (accepted) this.dispatch(new AppAction('CHECKIN_CLEAR_ARCHIVE'));
+  }
+
+  // 成员变化时重新绑定可见历史列表，沿用宿主保存的阅读位置。
+  private historyMembership(): string {
+    return JSON.stringify(this.data.history.map(entry => [entry.date, ...entry.tasks.map(task => task.id)]));
+  }
+
+  private endedPlanMembership(): string {
+    return JSON.stringify(this.data.checkIns.filter(item => !!item.endedDate).map(item => [item.id, item.endedDate]));
   }
 
   private restoreTask(task: Task, date: string): void {
@@ -2480,19 +2505,27 @@ struct Index {
                 .id('personal-preferences-page')
             }
             if (this.page === 3) {
-              HistoryView({ history: this.data.history, palette: this.palette, windowWidth: this.viewportWidth, readingPosition: this.historyPosition,
-                onBack: () => this.navigate(2), onRestore: (task: Task, date: string) => this.restoreTask(task, date),
-                onDelete: (task: Task, date: string) => this.confirmDelete(task, date), onClear: () => this.clearHistory() })
+              Column() {
+                ForEach([this.historyMembership()], (_key: string) => {
+                  HistoryView({ history: this.data.history, palette: this.palette, windowWidth: this.viewportWidth, readingPosition: this.historyPosition,
+                    onBack: () => this.navigate(2), onRestore: (task: Task, date: string) => this.restoreTask(task, date),
+                    onDelete: (task: Task, date: string) => this.confirmDelete(task, date), onClear: () => this.clearHistory() })
+                }, (key: string): string => key)
+              }.width('100%').height('100%')
                 .backgroundColor(this.palette.bg)
                 .transition(TransitionEffect.translate({ x: '100%' }).animation(Motion.spring()))
                 .id('history-page')
             }
             if (this.page === 4) {
-              CheckInHistoryView({ data: this.data, palette: this.palette, windowWidth: this.viewportWidth,
-                readingPosition: this.checkInHistoryPosition,
-                onBack: () => this.navigate(2), onRestore: (item: CheckInItem) => this.confirmRestoreCheckIn(item),
-                onDelete: (item: CheckInItem) => this.confirmDeleteEndedCheckIn(item),
-                onClear: () => this.clearCheckInHistory() })
+              Column() {
+                ForEach([this.endedPlanMembership()], (_key: string) => {
+                  CheckInHistoryView({ data: this.data, palette: this.palette, windowWidth: this.viewportWidth,
+                    readingPosition: this.checkInHistoryPosition,
+                    onBack: () => this.navigate(2), onRestore: (item: CheckInItem) => this.confirmRestoreCheckIn(item),
+                    onDelete: (item: CheckInItem) => this.confirmDeleteEndedCheckIn(item),
+                    onClear: () => this.clearCheckInHistory() })
+                }, (key: string): string => key)
+              }.width('100%').height('100%')
                 .backgroundColor(this.palette.bg)
                 .transition(TransitionEffect.translate({ x: '100%' }).animation(Motion.spring()))
                 .id('checkin-history-page')

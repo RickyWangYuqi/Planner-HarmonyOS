@@ -1,6 +1,6 @@
 import { Task, AppData, AppAction } from './PlanerModel';
 import { CheckInItem, CheckInRecord } from './CheckInModel';
-import { realDateOf, reduce } from './PlanerEngine';
+import { realDateOf, reduce, placeReceivedTask } from './PlanerEngine';
 import { taskFor, validateCheckIn } from './CheckInEngine';
 
 export const transferPrefix = 'planerharmony://schedule/receive?v=1&data=';
@@ -12,6 +12,8 @@ export class GestureTransfer {
   task?: Task;
   plan?: CheckInItem;
   records?: CheckInRecord[];
+  // 新版显式告知哪些周期仍有在列日程。旧链接缺省时沿用原推算。
+  activeKeys?: string[];
 }
 
 function encode(value: GestureTransfer): string {
@@ -33,6 +35,7 @@ export function sharePlan(data: AppData, id: string): string {
   value.kind = 'continue';
   value.plan = CheckInItem.copy(item);
   value.records = data.checkInRecords.filter((record: CheckInRecord) => record.itemId === id);
+  value.activeKeys = data.todayTasks.filter(t => t.checkInId === id).map(t => t.checkInKey);
   return encode(value);
 }
 
@@ -67,6 +70,10 @@ export function decodeTransfer(uri: string): GestureTransfer {
     if (input.kind === 'continue') {
       if (!Array.isArray(input.records)) throw new Error('缺少打卡记录');
       const keys = new Set<string>();
+      if (input.activeKeys !== undefined) {
+        if (!Array.isArray(input.activeKeys) || input.activeKeys.some(key => !dateOk(key))) throw new Error('在列周期无效');
+        result.activeKeys = input.activeKeys.slice();
+      }
       result.records = input.records.map((value: CheckInRecord) => {
         if (!value || value.itemId !== plan.id || !dateOk(value.key) || keys.has(value.key)) throw new Error('周期记录无效');
         keys.add(value.key);
@@ -103,9 +110,22 @@ export function importTransfer(data: AppData, transfer: GestureTransfer): AppDat
   const next = data.clone();
   next.checkIns.push(plan);
   if (plan.group && !next.groups.includes(plan.group)) next.groups.push(plan.group);
-  (transfer.records || []).forEach((record: CheckInRecord) => {
+  const active = transfer.activeKeys ? new Set<string>(transfer.activeKeys) : undefined;
+  (transfer.records || []).forEach((source: CheckInRecord) => {
+    const record = CheckInRecord.copy(source);
     next.checkInRecords.push(record);
-    if (!plan.quota && !record.taskDetached && record.status === 'completed' && record.key === today) {
+    if (active && record.key <= today) {
+      if (active.has(record.key) && !record.taskDetached && record.status !== 'pending' &&
+        (!record.count || record.fixedSnapshot)) {
+        const task = taskFor(next, record);
+        // 当期已在发送端今日列表，不能因完成时间换算到另一时区而提前归档。
+        if (record.key === today) next.todayTasks.push(task);
+        else placeReceivedTask(next, task, 'today');
+      } else if (record.key < today && record.status === 'ready') {
+        // 计划曾结束时清走的旧待办不能仅因接收快照重新出现在首页。
+        record.taskDetached = true;
+      }
+    } else if (!active && !plan.quota && !record.taskDetached && record.status === 'completed' && record.key === today) {
       next.todayTasks.push(taskFor(next, record));
     }
   });

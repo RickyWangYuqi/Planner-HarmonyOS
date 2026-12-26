@@ -84,7 +84,7 @@ export struct CheckInHistoryView {
         .id('checkin-history-title')
         .scale({ x: this.headerMotion.bounceScale(), y: this.headerMotion.bounceScale(), centerX: 0 })
         .translate({ y: this.headerMotion.translateY() })
-      if (this.rows.length > 0) {
+      if (this.data.checkIns.some((item: CheckInItem): boolean => !!item.endedDate)) {
         Stack() {
           MaterialTextButton({ title: '清空历史', palette: this.palette, danger: true,
           onTap: () => this.onClear() }).id('clear-checkin-history')
@@ -130,7 +130,7 @@ export struct CheckInHistoryView {
 
   build() {
     HdsNavigation() {
-      ArchiveList({ rows: this.rows, palette: this.palette, windowWidth: this.windowWidth, readingPosition: this.readingPosition,
+      ArchiveList({ rows: $rows, palette: this.palette, windowWidth: this.windowWidth, readingPosition: this.readingPosition,
         motion: this.headerMotion, scrollId: 'checkin-history-scroll', datePrefix: '结束于 ',
         record: (row: ArchiveRow) => { this.record(row); }, empty: () => { this.empty(); } })
     }.width('100%').height('100%').backgroundColor(this.palette.bg)

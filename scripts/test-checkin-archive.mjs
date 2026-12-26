@@ -97,12 +97,23 @@ data.checkInRecords = [
 ];
 const page = new Page();
 page.data = data;
+page.aboutToAppear();
 
 console.log('1) 历史打卡分组与统计');
 const ended = page.endedItems();
 assert(ended.length === 3 && ended.every(value => value.endedDate) && !ended.some(value => value.id === 'd'), '列表只收录已结束计划，进行中的计划不进入历史打卡');
 assert(ended[0].id === 'b' && ended[1].id === 'c' && ended[2].id === 'a', '按结束日倒序排列，同一天按创建时间倒序稳定分组');
-page.rebuild();
+const live = new Page();
+live.data = data;
+const restore = new model.AppAction('CHECKIN_RESTORE');
+restore.id = 'c';
+live.data = engine.reduce(live.data, restore);
+live.rebuild();
+const survivor = live.rows.find(row => row.plan.id === 'a');
+assert(!live.rows.some(row => row.plan.id === 'c') && survivor.first && survivor.last && survivor.count === 1, '同页恢复后记录消失，相邻行立即成为单项日期组');
+live.data = engine.reduce(live.data, new model.AppAction('CHECKIN_CLEAR_ARCHIVE'));
+live.rebuild();
+assert(live.rows.length === 0, '继续清空后同一页面进入空状态');
 assert(page.rows.filter(row => row.first).map(row => row.date).join(',') === '2026-11-02,2026-11-01', '日期分组去重并按结束日倒序');
 assert(page.rows.filter(row => row.date === '2026-11-01').map(row => row.plan.id).join(',') === 'c,a', '同一天结束的计划归入同一分组');
 assert(page.summary(ended[2]).includes('累计 12 期') && page.summary(ended[2]).includes('完成 1 次') && page.summary(ended[2]).includes('完成率 8%'), '卡片摘要按该计划自己的历史统计计算，结束后的日期不计入应打周期');

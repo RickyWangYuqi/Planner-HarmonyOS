@@ -42,7 +42,7 @@ export struct CheckInEditor {
   @State @Watch('progressTargetChanged') private frequency: CheckInFrequency = 'daily';
   @State @Watch('progressTargetChanged') private weekdays: number[] = [];
   @State @Watch('progressTargetChanged') private monthDays: number[] = [];
-  @State private quotaMode: boolean = false;
+  @State @Watch('progressTargetChanged') private quotaMode: boolean = false;
   @State private quota: number = 3;
   @State private quotaText: string = '3';
   @State private carryOver: boolean = false;
@@ -114,10 +114,15 @@ export struct CheckInEditor {
 
   // 指定期数只在已有快照、未待确认且不晚于真实今天时生效；否则回退到今天 / 下一有效周期。
   private progressRecordFor(source: CheckInItem): CheckInRecord | undefined {
+    if (source.quota > 0) return undefined;
     if (this.progressKey) {
       const existing = this.data.checkInRecords.find((record: CheckInRecord): boolean =>
         record.itemId === source.id && record.key === this.progressKey);
       if (existing && existing.status !== 'pending' && this.progressKey <= realDateOf(this.data)) {
+        // 首页点进的今日待办可能被草稿改到未来。历史期与今日已完成快照仍固定在原日期。
+        if (existing.key === realDateOf(this.data) && existing.status !== 'completed') {
+          return checkInEditableRecord(this.data, source);
+        }
         return CheckInRecord.copy(existing);
       }
     }
@@ -176,10 +181,11 @@ export struct CheckInEditor {
     const candidate = this.candidate();
     this.error = validateCheckIn(candidate);
     if (this.error) return;
-    const progressTarget = this.progressDirty ? this.progressRecordFor(candidate) : undefined;
-    if (this.progressDirty && !progressTarget) { this.error = '当前计划暂无可编辑进度的周期'; return; }
+    const writeProgress = this.progressDirty && candidate.quota === 0;
+    const progressTarget = writeProgress ? this.progressRecordFor(candidate) : undefined;
+    if (writeProgress && !progressTarget) { this.error = '当前计划暂无可编辑进度的周期'; return; }
     if (!candidate.id) candidate.id = 'checkin-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
-    this.error = this.onSave(candidate, this.progressDirty ? (this.progressEnabled ? this.progressValue : null) : undefined,
+    this.error = this.onSave(candidate, writeProgress ? (this.progressEnabled ? this.progressValue : null) : undefined,
       progressTarget ? progressTarget.key : '');
   }
 
@@ -646,14 +652,14 @@ export struct CheckInEditor {
             MaterialSection({ palette: this.palette, viewportId: 'checkin-editor-scroll', content: () => { this.groupSectionBody(); } }).width('100%')
           }
           MaterialSection({ palette: this.palette, viewportId: 'checkin-editor-scroll', content: () => { this.incrementSectionBody(); } }).width('100%')
-        }.width('100%').padding({ left: 16, right: 16, top: topInset() + (this.item.id ? 4 : 18), bottom: 24 }).constraintSize({ maxWidth: 680 }).clip(false)
+        }.width('100%').padding({ left: 16, right: 16, top: topInset() + 4, bottom: 24 }).constraintSize({ maxWidth: 680 }).clip(false)
       }.id('checkin-editor-scroll').width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
         .onAreaChange(() => this.viewportChanged()).onDidScroll(() => EditorMaterialRefresh.request(this.getUIContext()))
   }
 
   build() {
     Column() {
-      SheetScrollFrame({ palette: this.palette, fadeTail: this.item.id ? 6 : 24, viewportId: 'checkin-editor-scroll',
+      SheetScrollFrame({ palette: this.palette, fadeTail: 6, viewportId: 'checkin-editor-scroll',
         header: () => { this.sheetMainHeader(); }, content: (topInset: () => number) => { this.sheetMainScroll(topInset); } }).width('100%').layoutWeight(1)
       Divider().color(this.palette.border).opacity(0.6)
       Column({ space: 8 }) {

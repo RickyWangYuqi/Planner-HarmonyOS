@@ -1,7 +1,7 @@
 import { SheetScrollFrame } from './SheetScrollFrame';
 import { AppData } from '../model/PlanerModel';
 import { CheckInItem, CheckInRecord } from '../model/CheckInModel';
-import { isCheckInDate, previewCheckInRecord } from '../model/CheckInEngine';
+import { isCheckInDate, previewCheckInRecord, withdrawnCheckIn } from '../model/CheckInEngine';
 import { realDateOf, fromKey, todayKey, formatFull } from '../model/PlanerEngine';
 import { Palette } from '../theme/Theme';
 import { Materials, Motion, PlanerControlModifier, ButtonFeedback } from '../theme/Appearance';
@@ -79,10 +79,11 @@ export struct CheckInBackfill {
   }
 
   private recordFor(key: string): CheckInRecord | undefined {
-    if (key.startsWith(this.monthKey() + '-')) {
-      return this.monthRecords.find((record: CheckInRecord): boolean => record.key === key);
-    }
-    return this.data.checkInRecords.find((record: CheckInRecord): boolean => record.itemId === this.itemId && record.key === key);
+    const record = key.startsWith(this.monthKey() + '-') ?
+      this.monthRecords.find((value: CheckInRecord): boolean => value.key === key) :
+      this.data.checkInRecords.find((value: CheckInRecord): boolean => value.itemId === this.itemId && value.key === key);
+    const item = this.item();
+    return record && item && withdrawnCheckIn(item, record) ? undefined : record;
   }
 
   private day(index: number, calendarMonth: string): number {

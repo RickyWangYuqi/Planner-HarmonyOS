@@ -55,7 +55,7 @@ export struct HistoryView {
         .id('history-title')
         .scale({ x: this.headerMotion.bounceScale(), y: this.headerMotion.bounceScale(), centerX: 0 })
         .translate({ y: this.headerMotion.translateY() })
-      if (this.rows.length > 0) {
+      if (this.history.some((entry: HistoryEntry): boolean => entry.tasks.length > 0)) {
         // 标题行操作与表单按钮共用同一套超薄沉浸材质，不支持材质时回退为普通底色。
         Stack() {
           MaterialTextButton({ title: '清空历史', palette: this.palette, danger: true,
@@ -99,7 +99,7 @@ export struct HistoryView {
 
   build() {
     HdsNavigation() {
-      ArchiveList({ rows: this.rows, palette: this.palette, windowWidth: this.windowWidth, readingPosition: this.readingPosition,
+      ArchiveList({ rows: $rows, palette: this.palette, windowWidth: this.windowWidth, readingPosition: this.readingPosition,
         motion: this.headerMotion, scrollId: 'history-scroll', datePrefix: '',
         record: (row: ArchiveRow) => { this.record(row); }, empty: () => { this.empty(); } })
     }.width('100%').height('100%').backgroundColor(this.palette.bg)

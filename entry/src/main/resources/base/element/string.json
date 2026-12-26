@@ -25,12 +25,28 @@
       "value": "序笺"
     },
     {
+      "name": "glass_widget_name",
+      "value": "日程卡片 · 毛玻璃"
+    },
+    {
+      "name": "glass_widget_desc",
+      "value": "跟随所选卡片样式，使用实时毛玻璃背景。"
+    },
+    {
+      "name": "clear_widget_name",
+      "value": "透明日程卡片"
+    },
+    {
+      "name": "clear_widget_desc",
+      "value": "查看日程，可在外观主题中切换透明卡片背景。"
+    },
+    {
       "name": "widget_display_name",
       "value": "日程卡片"
     },
     {
       "name": "widget_desc",
-      "value": "在桌面查看当日日程、完成进度与前几条待办"
+      "value": "查看当日安排与完成进度，可切换透明卡片背景。"
     },
     {
       "name": "EntryFormAbility_label",

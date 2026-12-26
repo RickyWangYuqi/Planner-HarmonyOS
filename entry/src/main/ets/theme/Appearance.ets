@@ -79,13 +79,13 @@ export class Materials {
     }
     return undefined;
   }
-  static button(palette: Palette): uiMaterial.ImmersiveMaterial | undefined {
+  static button(palette: Palette, highlight: boolean = true): uiMaterial.ImmersiveMaterial | undefined {
     if (deviceInfo.apiAvailable('26.0.0')) {
       if (Materials.supported()) {
         return new uiMaterial.ImmersiveMaterial({
           style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
           materialColor: Materials.adaptiveTint(Color.Transparent),
-          interactive: true, lightEffect: {}, applyShadow: false
+          interactive: highlight, lightEffect: highlight ? {} : null, applyShadow: false
         });
       }
     }

@@ -70,6 +70,10 @@ export class Settings {
   progressDefaultZero: boolean = false;
   autoScrollNextOnComplete: boolean = false;
   todayPaneRatio: number = 0.45;
+  cardStyle: string = 'list';
+  cardGlass: boolean = false;
+  cardTransparent: boolean = false;
+  cardTransparency: number = 15;
   showGroups: boolean = false;
   retainCompletedFutureUntilDue: boolean = false;
 
@@ -92,6 +96,11 @@ export class Settings {
     settings.launchAtStartup = source.launchAtStartup === true;
     settings.progressDefaultZero = source.progressDefaultZero === true;
     settings.autoScrollNextOnComplete = source.autoScrollNextOnComplete === true;
+    settings.cardStyle = ['list', 'dial', 'season'].includes(source.cardStyle) ? source.cardStyle : 'list';
+    settings.cardGlass = source.cardGlass === true;
+    settings.cardTransparent = source.cardTransparent === true;
+    settings.cardTransparency = Number.isFinite(source.cardTransparency)
+      ? Math.min(100, Math.max(10, Math.round(source.cardTransparency))) : 15;
     settings.showGroups = source.showGroups === true;
     settings.retainCompletedFutureUntilDue = source.retainCompletedFutureUntilDue === true;
     settings.todayPaneRatio = typeof source.todayPaneRatio === 'number' && Number.isFinite(source.todayPaneRatio)

@@ -25,7 +25,7 @@ export class ArchivePosition {
 
 @Component
 export struct ArchiveList {
-  @Prop rows: ArchiveRow[] = [];
+  @Link rows: ArchiveRow[];
   @Prop palette: Palette = new Palette();
   @Prop windowWidth: number = 0;
   @StorageProp('planerSafeTop') safeTop: number = 0;
@@ -112,14 +112,10 @@ export struct ArchiveList {
         // 首尾留白属于列表，不能让被复用的记录行决定滚动边界。首个日期组自身另有 20vp 间距。
         ListItem() { Row().width('100%').height(this.safeTop + 52) }.accessibilityLevel('no')
         Repeat<ArchiveRow>(this.rows)
-          // 按分组位置分开复用池，防止滚动时上一个分组的材质圆角留在中间行。
+          // 行内恢复、删除回调绑定具体记录，避免复用其他记录的按钮和分组外观。
           .each((entry: RepeatItem<ArchiveRow>) => { this.archiveItem(entry); })
-          .template('first', (entry: RepeatItem<ArchiveRow>) => { this.archiveItem(entry); })
-          .template('last', (entry: RepeatItem<ArchiveRow>) => { this.archiveItem(entry); })
-          .template('single', (entry: RepeatItem<ArchiveRow>) => { this.archiveItem(entry); })
-          .templateId((row: ArchiveRow) => row.first ? (row.last ? 'single' : 'first') : (row.last ? 'last' : ''))
-          .key((row: ArchiveRow) => row.key)
-          .virtualScroll()
+          .key((row: ArchiveRow) => JSON.stringify([row.key, row.date, row.first, row.last, row.first ? row.count : 0]))
+          .virtualScroll({ reusable: false })
         ListItem() { Row().width('100%').height(40) }.accessibilityLevel('no')
       }
     }.id(this.scrollId).width('100%').height('100%').alignListItem(ListItemAlign.Center)

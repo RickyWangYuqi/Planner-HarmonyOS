@@ -21,7 +21,56 @@
         "2*2",
         "2*4",
         "4*4"
+      ],
+      "transparencyEnabled": true
+    },
+    {
+      "name": "planer_glass_widget",
+      "displayName": "$string:glass_widget_name",
+      "description": "$string:glass_widget_desc",
+      "src": "./ets/widget/pages/GlassCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "enableBlurBackground": true,
+      "isDefault": false,
+      "updateEnabled": true,
+      "updateDuration": 2,
+      "defaultDimension": "2*4",
+      "resizable": true,
+      "supportDimensions": [
+        "2*2",
+        "2*4",
+        "4*4"
       ]
+    },
+    {
+      "name": "planer_clear_widget",
+      "displayName": "$string:clear_widget_name",
+      "description": "$string:clear_widget_desc",
+      "src": "./ets/widget/pages/TransparentCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": false,
+      "updateEnabled": true,
+      "updateDuration": 2,
+      "defaultDimension": "2*2",
+      "resizable": true,
+      "supportDimensions": [
+        "2*2",
+        "2*4",
+        "4*4"
+      ],
+      "transparencyEnabled": true
     }
   ]
 }

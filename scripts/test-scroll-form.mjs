@@ -155,4 +155,16 @@ assert(calls.some(call => call.id === 'A'), '来源卡片失效不阻断其它�
 FormSync.rememberLaunch({}); calls.length = 0; running = []; records = [];
 await FormSync.sync(context, data, false);
 assert(calls.length === 0, '普通图标启动清除来源标记，不反复刷新旧卡片');
+FormSync.rememberLaunch({ parameters: { from: 'widget', widgetAdd: 'today' } });
+assert(FormSync.addRequested, '只有明确的新增入口请求打开表单');
+FormSync.rememberLaunch({ parameters: { from: 'widget' } });
+assert(!FormSync.addRequested, '普通空白区域打开应用不会残留新增请求');
+const next = new AppAction('SELECT_DATE');
+next.key = load('model/PlanerEngine').addDays(todayKey(), 7);
+const preview = reduce(freshData(), next);
+preview.settings.cardStyle = 'season';
+records = [{ formId: 'season', dimension: '2*4' }];
+await FormSync.sync(context, preview, false);
+assert(calls.at(-1).payload.dateText === load('model/PlanerEngine').formatFull(todayKey()) &&
+  preview.currentDate === next.key, '节气卡片按今天展示且不改变主应用的预览日期');
 console.log(`自动定位与卡片同步：${passed} 项通过`);

@@ -19,11 +19,14 @@ export class CheckInNamePattern {
 }
 export class CheckInPause {
   resumeNumberChecked: boolean = false;
+  // 结束后恢复时仍需识别旧配额的结算边界。普通暂停不清欠账。
+  endedOn: string = '';
   from: string = '';
   to: string = '';
   static copy(value: CheckInPause): CheckInPause {
     const result = new CheckInPause();
     result.resumeNumberChecked = value.resumeNumberChecked === true;
+    result.endedOn = typeof value.endedOn === 'string' ? value.endedOn : '';
     result.from = value.from || ''; result.to = value.to || '';
     return result;
   }
@@ -157,6 +160,10 @@ export class CheckInRecord {
   // 配额模式允许同一天多次完成：count 为当天次数，entries 保存每次名称与时间。
   count: number = 0;
   entries: CheckInEntry[] = [];
+  // 同日从固定日期切到配额后，原周期字段继续归固定快照，次数单独存放在 entries。
+  fixedSnapshot: boolean = false;
+  // 已完成的历史周期被用户主动撤销，区别于暂停时自动收回的待办。
+  reopened: boolean = false;
   // 删除日程只解除显示，不再把周期标为跳过。
   taskDetached: boolean = false;
   taskId: string = '';
@@ -184,7 +191,9 @@ export class CheckInRecord {
       ? value.entries.filter((entry: CheckInEntry): boolean => !!entry).map((entry: CheckInEntry): CheckInEntry => CheckInEntry.copy(entry)) : [];
     record.count = record.entries.length > 0 ? record.entries.length
       : (typeof value.count === 'number' && Number.isFinite(value.count) ? Math.max(0, Math.floor(value.count)) : 0);
-    if (record.entries.length > 0) {
+    record.fixedSnapshot = value.fixedSnapshot === true;
+    record.reopened = value.reopened === true;
+    if (record.entries.length > 0 && !record.fixedSnapshot) {
       const last = record.entries[record.entries.length - 1];
       record.name = last.name; record.completedAt = last.completedAt;
       record.backfilled = last.backfilled; record.advanced = last.advanced;

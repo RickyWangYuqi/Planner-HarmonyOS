@@ -1,5 +1,6 @@
 // 卡片数据的纯函数构建：主应用推送与卡片扩展渲染共用同一套取舍规则。
 // 这里只做字符串、数字与字符串数组的扁平化输出，卡片侧不解析业务模型。
+import { solarTerm } from './SolarTerm';
 import { AppData, Task } from '../model/PlanerModel';
 import { formatFull, formatMonthDay, formatRange, todayKey, taskDelayText } from '../model/PlanerEngine';
 import { Palette, paletteFor } from '../theme/Theme';
@@ -124,7 +125,19 @@ export function buildCardData(data: AppData, size: CardSize, dark: boolean): Rec
   payload['isDark'] = dark;
   // 跟随系统时卡片改用 dark 资源目录自适应取色：卡片渲染进程在系统深浅切换时自动换色，
   // 不依赖提供方进程存活；静态色值仅在手写浅色 / 深色模式下使用。
-  payload['followSystem'] = data.settings.themeMode === 'system';
+  // 毛玻璃由桌面提供底色，应用内手选的深浅色可能与之相反。
+  payload['cardStyle'] = data.settings.cardStyle;
+  payload['cardTransparency'] = data.settings.cardTransparency;
+  payload['cardTransparent'] = data.settings.cardTransparent;
+  payload['themeSystem'] = data.settings.themeMode === 'system';
+  payload['term'] = solarTerm(data.currentDate);
+  payload['shortDate'] = formatMonthDay(data.currentDate);
+  payload['summary'] = total === 0 ? '今日安排' : (pendingCount === 0 ? '全部完成' : '还剩 ' + pendingCount.toString() + ' 项');
+  // 节气卡片单独提取首项，其余列表仍使用原下标，避免同名日程或勾选后错位。
+  const lead = marks.indexOf('0');
+  payload['leadIndex'] = lead;
+  payload['otherIndices'] = ids.map((_id: string, index: number): number => index)
+    .filter((index: number): boolean => index !== lead);
   payload['preset'] = data.settings.colorPreset;
   return payload;
 }

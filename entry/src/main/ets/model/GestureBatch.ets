@@ -1,7 +1,7 @@
 import { AppData, AppAction, HistoryEntry, Task } from './PlanerModel';
 import { CheckInItem, CheckInPause, CheckInRecord } from './CheckInModel';
 import { realDateOf, placeReceivedTask, reduce } from './PlanerEngine';
-import { isCheckInDate, saveItem, taskFor, validateCheckIn } from './CheckInEngine';
+import { alignQuotaName, isCheckInDate, saveItem, taskFor, validateCheckIn } from './CheckInEngine';
 import { dateOk } from './GestureTransfer';
 
 export const batchPrefix = 'planerharmony://schedule/receive?v=2&data=';
@@ -83,13 +83,28 @@ export function mergeBatch(local: AppData, json: string): BatchResult {
   const existingPeriods = new Map<string, CheckInRecord>();
   data.checkInRecords.forEach(r => existingPeriods.set(periodKey(r.itemId, r.key), r));
   const receivedPeriods = new Set<string>();
+  const localPlans = new Set<string>(local.checkIns.map(item => item.id));
+  const alignIds = new Set<string>();
+  const permitsPending = (id: string, key: string): boolean => {
+    if (!localPlans.has(id)) return true;
+    const plan = plans.get(id);
+    return !!plan && !plan.endedDate && !plan.deleted && !plan.quota &&
+      !(plan.paused && key >= today) && isCheckInDate(plan, key);
+  };
   for (const raw of (withProgress ? batch.records : [])) {
     const r = CheckInRecord.copy(raw);
     if (!r.itemId || !dateOk(r.key)) throw new Error('打卡记录无效');
     const k = periodKey(r.itemId, r.key);
     if (existingPeriods.has(k) || receivedPeriods.has(k)) continue;
+    // 对端可能仍在运行本机已暂停、结束或改期的计划。周期和日程两条导入路径都要过滤。
+    if (r.status !== 'completed' && !r.count && !permitsPending(r.itemId, r.key)) continue;
+    if (r.count || r.advanced) alignIds.add(r.itemId);
     receivedPeriods.add(k); data.checkInRecords.push(r); result.periods++;
   }
+  alignIds.forEach(id => {
+    const item = plans.get(id);
+    if (item && localPlans.has(id)) alignQuotaName(data, item);
+  });
   const ids = new Set<string>();
   const linked = new Set<string>();
   const remember = (t: Task): void => {
@@ -108,6 +123,7 @@ export function mergeBatch(local: AppData, json: string): BatchResult {
     const k = periodKey(task.checkInId, task.checkInKey);
     if (task.checkInId && (!batch.progress || !dateOk(task.checkInKey))) throw new Error('周期日程无效');
     if (ids.has(task.id) || (task.checkInId && linked.has(k))) return;
+    if (task.checkInId && !task.completed && !permitsPending(task.checkInId, task.checkInKey)) return;
     const localRecord = existingPeriods.get(k);
     if (localRecord && day) {
       // 周期完成记录与归档卡片分别去重；接收端撤销过的周期保持原状态。

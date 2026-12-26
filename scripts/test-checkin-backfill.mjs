@@ -227,6 +227,10 @@ assert(!paused.selectionError('2026-10-19') && paused.selectionError('2026-10-20
 const oldTaskData = fixture({ pauses: [Object.assign(new CheckInPause(), { from: '2026-10-20' })] });
 oldTaskData.checkInRecords = [record('2026-10-21')];
 const oldTask = create(oldTaskData);
+const withdrawn = fixture({ pauses: [Object.assign(new CheckInPause(), {from:'2026-10-21', to:'2026-10-24'})] });
+withdrawn.checkInRecords = [record('2026-10-21')];
+const restored = create(withdrawn);
+assert(restored.dateState('2026-10-21') === 'off' && !!restored.selectionError('2026-10-21'), '恢复后的补卡日历不显示暂停首日被收回的未完成快照');
 assert(!oldTask.selectionError('2026-10-21') && !!oldTask.selectionError('2026-10-22'), '暂停前已生成任务保留补卡资格，空白暂停日不可补');
 const external = create();
 external.selectDate('2026-10-22'); external.draftName = '历史内容';

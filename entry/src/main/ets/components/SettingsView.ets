@@ -1,3 +1,4 @@
+import { CardStylePicker } from './CardStylePicker';
 import { WeeklyOverview } from './WeeklyOverview';
 import { HistoryBackButton } from './HistoryBackButton';
 import { ScrollHeaderMotion } from '../theme/ScrollHeaderMotion';
@@ -28,6 +29,11 @@ export struct SettingsView {
   onHistory: () => void = (): void => {};
   onCheckInHistory: () => void = (): void => {};
   onTutorial: () => void = (): void => {};
+  @State private transparencyDraft: number = -1;
+  // 收起时保留当前可见范围，防止 Scroll 把底部拉回，从而带动标题反向移动。
+  @State private previewFloor: number = 0;
+  private viewportHeight: number = 0;
+  private viewportBottom: number = 0;
   private presets: string[] = ['seasalt', 'forest', 'sunset', 'ink'];
   private rows: number[] = [0, 1];
 
@@ -41,6 +47,7 @@ export struct SettingsView {
     if (key === 'retainCompletedFutureUntilDue') return this.data.settings.retainCompletedFutureUntilDue;
     if (key === 'sendScheduleHistory') return this.data.settings.sendScheduleHistory;
     if (key === 'shareCheckInProgress') return this.data.settings.shareCheckInProgress;
+    if (key === 'cardTransparent') return this.data.settings.cardTransparent;
     if (key === 'autoNumber') return this.data.settings.autoNumber;
     if (key === 'progressDefaultZero') return this.data.settings.progressDefaultZero;
     if (key === 'autoScrollNextOnComplete') return this.data.settings.autoScrollNextOnComplete;
@@ -52,6 +59,7 @@ export struct SettingsView {
     const settings = Settings.copy(this.data.settings);
     if (key === 'sendScheduleHistory') settings.sendScheduleHistory = value;
     if (key === 'shareCheckInProgress') settings.shareCheckInProgress = value;
+    if (key === 'cardTransparent') settings.cardTransparent = value;
     if (key === 'autoNumber') settings.autoNumber = value;
     if (key === 'progressDefaultZero') settings.progressDefaultZero = value;
     if (key === 'autoScrollNextOnComplete') settings.autoScrollNextOnComplete = value;
@@ -121,6 +129,7 @@ export struct SettingsView {
       Column({ space: 9 }) {
         Row({ space: 6 }) {
           Row().width(34).height(24).borderRadius(8).backgroundColor(paletteFor(id, false).accentSoft)
+            .border({ width: 1, radius: 8, color: '#55' + paletteFor(id, false).accent.substring(1) })
           Row().width(34).height(24).borderRadius(8).backgroundColor(paletteFor(id, true).accent)
           Blank()
           if (this.data.settings.colorPreset === id) {
@@ -131,8 +140,7 @@ export struct SettingsView {
         Text(this.presetDescription(id)).fontSize(12).fontColor(this.palette.textSoft)
       }.width('100%').alignItems(HorizontalAlign.Start)
     }.layoutWeight(1).padding(14).borderRadius(14)
-      .backgroundColor(Materials.fallback(this.palette, this.data.settings.colorPreset === id))
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: Materials.mode(this.palette) })
+      .backgroundColor(this.data.settings.colorPreset === id ? this.palette.accentSoft : Color.Transparent)
       .accessibilityText(`配色${this.presetName(id)}`).id('preset-' + id).onClick(() => this.preset(id))
   }
 
@@ -162,13 +170,27 @@ export struct SettingsView {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private transparency(): number {
+    return this.transparencyDraft < 0 ? this.data.settings.cardTransparency : this.transparencyDraft;
+  }
+
+  private changeTransparency(value: number, mode: SliderChangeMode): void {
+    this.transparencyDraft = Math.round(value);
+    if (mode !== SliderChangeMode.End && mode !== SliderChangeMode.Click) return;
+    if (this.data.settings.cardTransparency !== this.transparencyDraft) {
+      const settings = Settings.copy(this.data.settings);
+      settings.cardTransparency = this.transparencyDraft;
+      this.save(settings);
+    }
+    this.transparencyDraft = -1;
+  }
+
   @Builder
   private appearanceSettings() {
     Column({ space: 14 }) {
-        this.heading('外观主题')
         Column({ space: 14 }) {
-          Text('主题模式').fontSize(13).fontColor(this.palette.textSoft).width('100%')
-          ThemeModePicker({ selectedMode: this.data.settings.themeMode, palette: this.palette,
+          Text('主题模式').id('lens-title-theme').fontSize(13).fontColor(this.palette.textSoft).width('100%')
+          ThemeModePicker({ selectedMode: this.data.settings.themeMode, palette: this.palette, reflectionKey: this.palette.bg,
             onSelect: (mode: string) => this.theme(mode) }).id('theme-modes')
           Divider().color(this.palette.border)
           Text('配色预设').fontSize(13).fontColor(this.palette.textSoft).width('100%')
@@ -176,9 +198,60 @@ export struct SettingsView {
             Row({ space: 8 }) {
               this.presetCard(this.presets[row * 2])
               this.presetCard(this.presets[row * 2 + 1])
-            }.width('100%')
+            }.width('100%').id(row === 0 ? 'lens-preview-theme' : 'preset-row-' + row.toString())
           }, (row: number) => row.toString())
         }.padding(16).width('100%').borderRadius(16).id('theme-presets')
+          .backgroundColor(Materials.fallback(this.palette)).backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: Materials.mode(this.palette) })
+        this.heading('桌面卡片样式')
+        CardStylePicker({
+          onWillFold: () => {
+            // 再次展开前不清空占位，否则 Scroll 会在新行布局前先跳回底部。
+            this.previewFloor = this.viewportHeight + Math.max(0, this.scroller.currentOffset().yOffset);
+          },
+          onReveal: (top: number, bottom: number) => {
+            if (this.viewportHeight <= 0) return;
+            // 只在新展开的卡面超出屏幕时补滚。上方预览收起后也要保住新行的标题。
+            const headerSpace = this.viewportBottom - this.viewportHeight + this.safeTop + 56 + 66;
+            const delta = Math.min(top - headerSpace, Math.max(0, bottom + 42 - this.viewportBottom));
+            if (Math.abs(delta) > 1) {
+              this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, this.scroller.currentOffset().yOffset + delta),
+                animation: { duration: 360, curve: Curve.EaseOut } });
+            }
+          },
+          transparency: this.transparency(), selected: this.data.settings.cardStyle, transparent: this.data.settings.cardTransparent,
+          palette: this.palette, preset: this.data.settings.colorPreset, windowWidth: this.windowWidth,
+          onSelect: (style: string) => {
+            const settings = Settings.copy(this.data.settings);
+            settings.cardStyle = style;
+            this.save(settings);
+          }
+        })
+        this.heading('实验性UI')
+        Column() {
+          Row() {
+            Text('透明卡片背景').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette.text)
+            Blank()
+            Toggle({ type: ToggleType.Switch, isOn: this.data.settings.cardTransparent })
+              .id('setting-cardTransparent').selectedColor(this.palette.accent).accessibilityText('透明卡片背景')
+              .onChange((checked: boolean) => {
+                this.getUIContext().animateTo({ duration: 300, curve: Curve.EaseInOut }, () => {
+                  this.transparencyDraft = -1;
+                  this.updateToggle('cardTransparent', checked);
+                });
+              })
+          }.width('100%').height(48)
+          if (this.data.settings.cardTransparent) {
+            Row({ space: 8 }) {
+              Text('透明度').fontSize(13).fontColor(this.palette.textSoft)
+              Slider({ value: this.transparency(), min: 10, max: 100, step: 5 })
+                .layoutWeight(1).selectedColor(this.palette.accent).id('card-transparency')
+                .accessibilityText('卡片背景透明度')
+                .onChange((value: number, mode: SliderChangeMode) => this.changeTransparency(value, mode))
+              Text(this.transparency() + '%').width(46).textAlign(TextAlign.End)
+                .fontSize(13).fontColor(this.palette.text)
+            }.width('100%').height(44).transition(TransitionEffect.OPACITY)
+          }
+        }.padding({ left: 16, right: 16, top: 8, bottom: 8 }).width('100%').borderRadius(16)
           .backgroundColor(Materials.fallback(this.palette)).backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: Materials.mode(this.palette) })
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -286,7 +359,11 @@ export struct SettingsView {
   private fixedHeader() {
     Row({ space: 10 }) {
       if (this.section) {
-        HistoryBackButton({ palette: this.palette, label: '返回我的', buttonId: 'preferences-back', onBack: () => this.onSection('') })
+        Stack() {
+          HistoryBackButton({ palette: this.palette, label: '返回我的', buttonId: 'preferences-back', onBack: () => this.onSection('') })
+        }.width(44).height(44).clip(false)
+          .scale({ x: this.headerMotion.bounceScale(), y: this.headerMotion.bounceScale() })
+          .translate({ y: this.headerMotion.translateY() })
       }
       Column() {
       Text(this.section || '我的').id('settings-title').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.palette.text)
@@ -322,15 +399,25 @@ export struct SettingsView {
           this.helpSettings()
         }
       }.padding({ left: ResponsiveLayout.gutter(this.windowWidth), right: ResponsiveLayout.gutter(this.windowWidth), top: this.safeTop + 56 + (this.section === '日程偏好' || this.section === '外观主题' ? 20 : 0), bottom: 100 }).width('100%')
-        .constraintSize({ maxWidth: 1184 })
+        .constraintSize({ maxWidth: 1184, minHeight: this.section === '外观主题' ? this.previewFloor : 0 })
         .onAreaChange((_old: Area, area: Area) => { this.headerMotion.setContent(Number(area.height)); this.headerMotion.read(this.scroller); })
     }.id('settings-scroll').width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).backgroundColor(Color.Transparent).clip(false)
-        .onAreaChange((_old: Area, area: Area) => { this.headerMotion.setViewport(Number(area.height)); this.headerMotion.read(this.scroller); })
+        .onAreaChange((_old: Area, area: Area) => {
+          this.viewportHeight = Number(area.height);
+          this.viewportBottom = Number(area.globalPosition.y) + Number(area.height);
+          this.headerMotion.setViewport(Number(area.height));
+          this.headerMotion.read(this.scroller);
+        })
         .onTouch((event: TouchEvent) => this.headerMotion.touch(event.type))
         .onWillScroll((_x: number, _y: number, _state: ScrollState, source: ScrollSource) => { this.headerMotion.source(source); })
         .onDidScroll(() => { this.headerMotion.read(this.scroller, this.getUIContext(), Motion.titleMinimum()); })
-        .onScrollStop(() => this.headerMotion.stop())
+        .onScrollStop(() => {
+          this.headerMotion.stop();
+          if (this.previewFloor > 0) {
+            this.previewFloor = Math.min(this.previewFloor, this.viewportHeight + Math.max(0, this.scroller.currentOffset().yOffset));
+          }
+        })
         .onDisAppear(() => this.headerMotion.disappear())
         .onVisibleAreaChange([0], (visible: boolean) => { if (!visible) this.headerMotion.disappear(); })
     }.width('100%').height('100%').backgroundColor(Color.Transparent)

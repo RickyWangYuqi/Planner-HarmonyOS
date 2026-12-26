@@ -141,7 +141,10 @@ export struct CheckInView {
   private snapshotContentText(key: string): string {
     if (key > this.today()) return this.timelineRecord(key).name || '数字超出范围，请先调整计划';
     if (!this.hasSnapshot(key)) return '未记录当期内容';
-    return this.timelineRecord(key).name;
+    const record = this.timelineRecord(key);
+    if (!record.count) return record.name;
+    const names = record.entries.map(entry => entry.name).join('、') || record.name;
+    return (record.fixedSnapshot ? record.name + '\n' : '') + '按次数完成 ' + record.count + ' 次 · ' + names;
   }
 
   private sectionCount(section: string): number {
@@ -461,11 +464,14 @@ export struct CheckInView {
       const status = quotaStatus(this.data, item);
       return status.active && (status.remaining > 0 || quotaTodayCount(this.data, item, this.today()) > 0);
     }
-    return !!this.recordFor(item.id, this.today()) || isCheckInDate(item, this.today());
+    const record = this.recordFor(item.id, this.today());
+    if (record?.count && !record.fixedSnapshot) return false;
+    return !!record || isCheckInDate(item, this.today());
   }
   private completedToday(item: CheckInItem): boolean {
     if (item.quota > 0) return quotaTodayCount(this.data, item, this.today()) > 0;
-    return this.recordFor(item.id, this.today())?.status === 'completed';
+    const record = this.recordFor(item.id, this.today());
+    return record?.status === 'completed' && (!record.count || record.fixedSnapshot);
   }
   // 完成只改变按钮状态，稳定的计划顺序避免卡片跳到另一分区。
   private todayItems(): CheckInItem[] { return this.active().filter((item: CheckInItem): boolean => this.dueToday(item)); }
@@ -495,8 +501,7 @@ export struct CheckInView {
     const counts: number[] = [];
     for (let index = 0; index < 7; index++) {
       const key = addDays(start, index);
-      const record = this.recordFor(item.id, key);
-      counts.push(record ? Math.max(0, record.count) : 0);
+      counts.push(quotaTodayCount(this.data, item, key));
     }
     return counts;
   }
@@ -510,6 +515,7 @@ export struct CheckInView {
   }
 
   private recordLabel(record: CheckInRecord): string {
+    if (record.count && !record.fixedSnapshot) return '次数记录';
     if (record.status === 'completed') return record.advanced ? '已提前打卡' : (record.backfilled ? '已补卡' : '已完成');
     if (record.key > this.today()) return record.name ? '未来计划' : '需调整内容';
     if (record.status === 'pending') return record.key < this.today() ? '未完成 · 未确认内容' : '待确认内容';
@@ -773,7 +779,7 @@ export struct CheckInView {
         this.metric(scope, 'rate', '完成率')
         this.metric(scope, 'currentStreak', '当前连续')
         this.metric(scope, 'longestStreak', '最长连续')
-      }.width('100%')
+      }.width('100%').id(scope === 'overall' ? 'lens-title-checkin' : 'checkin-detail-metrics')
     }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 18 })
   }
 
@@ -931,7 +937,9 @@ export struct CheckInView {
       }
       Row() {
         Blank().layoutWeight(1)
-        if (key < this.today()) {
+        if (this.timelineRecord(key).count > 0 && !this.timelineRecord(key).fixedSnapshot) {
+          Text('原次数计划记录').fontSize(12).fontColor(this.palette.textFaint)
+        } else if (key < this.today()) {
           CheckInToggleButton({ palette: this.palette, historical: true, completed: this.timelineRecord(key).status === 'completed',
             buttonId: 'checkin-history-toggle-' + key, onToggle: () => { this.toggleHistory(key); } })
         } else if (key > this.today()) {
@@ -1050,7 +1058,9 @@ export struct CheckInView {
     if (!plan.paused && !plan.endedDate && !plan.deleted) {
       const following = addDays(quotaWindowEnd(plan, this.today()), 1);
       const next = new CheckInQuotaWindow();
-      next.start = quotaWindowStart(plan, following < plan.startDate ? plan.startDate : following);
+      const firstWindow = quotaWindowStart(plan, plan.startDate);
+      const upcoming = plan.startDate > this.today() && !windows.some(w => w.start === firstWindow);
+      next.start = upcoming ? firstWindow : following;
       next.end = quotaWindowEnd(plan, next.start);
       next.base = plan.quota;
       windows.push(next);
@@ -1146,11 +1156,13 @@ export struct CheckInView {
     Column({ space: 7 }) {
       Row({ space: 8 }) {
         Text(quotaWindow.start + ' – ' + quotaWindow.end).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.text).layoutWeight(1)
-        Text(quotaWindow.start > this.today() ? '下期目标 · ' + quotaWindow.base + ' 次' : quotaWindow.completed + '/' + quotaWindow.target + ' ' + this.windowStatus(quotaWindow))
+        Text(quotaWindow.target === 0 ? (quotaWindow.start > this.today() ? '下期目标 · ' : '本期目标 · ') + quotaWindow.base + ' 次' : quotaWindow.completed + '/' + quotaWindow.target + ' ' + this.windowStatus(quotaWindow))
           .fontSize(12).fontColor(this.windowColor(quotaWindow))
       }.width('100%')
       if (quotaWindow.debtIn > 0) Text('含补 ' + quotaWindow.debtIn + ' 次').fontSize(11).fontColor(this.palette.textSoft).width('100%')
-      if (quotaWindow.entries.length === 0 && quotaWindow.start <= this.today()) {
+      if (quotaWindow.target === 0 && quotaWindow.start <= this.today()) {
+        Text('将于 ' + this.selected().startDate + ' 开始').fontSize(12).fontColor(this.palette.textFaint).width('100%')
+      } else if (quotaWindow.entries.length === 0 && quotaWindow.start <= this.today()) {
         Text('本期暂无完成').fontSize(12).fontColor(this.palette.textFaint).width('100%')
       } else {
         ForEach(quotaWindow.entries, (record: CheckInRecord) => {

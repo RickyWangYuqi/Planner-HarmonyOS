@@ -2,7 +2,8 @@
 // 进程不同，卡片清单来自共享首选项（FormBoard），不依赖卡片扩展是否存活。
 import { common, Want } from '@kit.AbilityKit';
 import { formBindingData, formInfo, formProvider } from '@kit.FormKit';
-import { AppData } from '../model/PlanerModel';
+import { AppAction, AppData } from '../model/PlanerModel';
+import { reduce, todayKey } from '../model/PlanerEngine';
 import { buildCardData, CardSize, cardSizeForDimension, cardSizeForRect } from './CardData';
 import { FormBoard, FormRecord } from './FormBoard';
 
@@ -10,14 +11,23 @@ export class FormSync {
   private static pending: Promise<void> = Promise.resolve();
   private static launchFormId: string = '';
 
-  // 官方 router 事件通过 Want 携带源卡片 ID；冷启动和热启动都要采纳。
+  static addRequested: boolean = false;
+
+  // 官方 router 事件通过 Want 携带源卡片 ID，冷启动和热启动都要采纳。
   static rememberLaunch(want: Want): void {
+    FormSync.addRequested = want.parameters?.['from'] === 'widget' && want.parameters?.['widgetAdd'] === 'today';
     const id = want.parameters ? want.parameters[formInfo.FormParam.IDENTITY_KEY] : undefined;
     FormSync.launchFormId = typeof id === 'string' ? id : '';
   }
 
   static sync(context: common.Context, data: AppData, dark: boolean): Promise<void> {
-    const snapshot = data.clone();
+    let snapshot = data.clone();
+    // 节气图案、日期和列表始终指向今天，不随应用内的未来日期预览漂移。
+    if (snapshot.settings.cardStyle === 'season' && snapshot.currentDate > todayKey()) {
+      const today = new AppAction('SELECT_DATE');
+      today.key = todayKey();
+      snapshot = reduce(snapshot, today);
+    }
     // 多轮保存 / 前后台推送必须串行，防止较早的异步更新最后到达、覆盖新配色。
     const operation = FormSync.pending.then((): Promise<void> => FormSync.push(context, snapshot, dark));
     FormSync.pending = operation.catch((): void => {});

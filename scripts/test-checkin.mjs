@@ -886,4 +886,256 @@ rest = run(next(run(rest,'CHECKIN_PAUSE',{id:'word'}),'2026-08-26'),'CHECKIN_RES
 assert(!task(rest,'2026-08-26') && task(next(rest,'2026-08-31'),'2026-08-31').text==='课程第1节',
   '休息日恢复时等到下个有效日才发回编号');
 
+// 独立逐日枚举，不使用引擎的日期判定或编号推算作为期望值。
+console.log('暂停、改期、恢复与重启组合回归');
+{
+  const act = (d, type, key = '') => run(d, 'CHECKIN_' + type, { id: 'word', key });
+  const edit = (d, patch) => save(d, Object.assign(d.checkIns[0].clone(), patch));
+  const reload = d => run(normalizeData(JSON.parse(JSON.stringify(d))), 'CHECKIN_SYNC');
+  const day = n => new Date(Date.UTC(2028, 0, 31 + n)).toISOString().slice(0, 10);
+  const plans = [
+    {frequency:'daily'}, {frequency:'weekly', weekdays:[1,3,6]}, {frequency:'weekly', weekdays:[5]},
+    {frequency:'monthly', monthDays:[1,15,29,31]}, {frequency:'monthly', monthDays:[31]}
+  ];
+  const due = (rule, n) => {
+    const date = new Date(day(n));
+    return rule.frequency === 'daily' || (rule.frequency === 'weekly'
+      ? rule.weekdays.includes(date.getUTCDay()) : rule.monthDays.includes(date.getUTCDate()));
+  };
+  const start = (patch = {}, progress) => save(fresh(day(0)), item({ startDate:day(0), name:'课01', step:1, autoIncrement:true, ...patch }), progress);
+  let cases = 0;
+  for (const before of plans.filter(rule => due(rule, 0))) for (const after of plans)
+  for (const done of [false,true]) for (const resume of [0,1,4,29])
+  for (const editAt of new Set([0,Math.floor(resume/2)])) for (const first of [-2,0,3,33]) {
+    const rule = { ...after, startDate:day(first) };
+    const range = cases++ % 2 === 0;
+    const name = n => range ? '页' + (10*n+1) + '-' + (10*n+10) : '课' + String(1+n).padStart(2,'0');
+    let d = start({ ...before, name:name(0), step:range?10:1 }, 45);
+    if (done) d = act(d, 'COMPLETE');
+    d = act(d, 'PAUSE');
+    if (editAt) d = next(d,day(editAt));
+    d = reload(edit(d,rule));
+    if (resume > editAt) d = next(d,day(resume));
+    d = reload(act(d, 'RESUME'));
+    const expected = [];
+    for (let n = Math.max(resume,first,done ? 1 : 0); expected.length < 3; n++) {
+      if (due(rule,n)) expected.push([day(n),name(expected.length + Number(done))]);
+    }
+    const rows = checkInTimeline(d,'word').reverse().concat(checkInFutureTimeline(d,'word',4));
+    const wanted = (done ? [[day(0),name(0)]] : []).concat(expected);
+    const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+    const verify = (ok,where) => {
+      if (!ok) throw new Error(JSON.stringify({before,after,done,resume,editAt,first,where,wanted,actual:rows.map(r=>[r.key,r.name])}));
+    };
+    verify(same(rows.slice(0,wanted.length).map(r=>[r.key,r.name]),wanted),'timeline');
+    verify(checkInStats(d,'word').total === wanted.filter(([key])=>key<=day(resume)).length,'stats');
+    verify(d.todayTasks.length === Number(wanted.some(([key])=>key===day(resume))),'today');
+    if (!done && !resume && wanted[0][0] === day(0)) verify(task(d,day(0)).progress === 45,'progress');
+    for (const [key,text] of expected) {
+      verify(previewCheckInRecord(d,'word',key)?.name===text,'preview');
+      if (key > d.lastRolloverDate) d = next(d,key);
+      d = reload(d);
+      verify(task(d,key)?.text === text && d.todayTasks.filter(t=>t.checkInKey===key).length===1,'materialize');
+    }
+  }
+  assert(cases > 800, cases + ' 组暂停改期组合：时间线、统计、预览与重启后连续三期实生成一致');
+  let moved = edit(act(start(),'COMPLETE'),{frequency:'monthly',monthDays:[15]});
+  assert(previewCheckInRecord(moved,'word','2028-02-15').name==='课02','已完成后改月频，开始日与首个命中日不同仍续号');
+  moved = act(moved,'UNDO');
+  assert(!record(moved,day(0)) && !task(moved,day(0)) && checkInFutureTimeline(moved,'word',1)[0].name==='课01',
+    '已被调出节律的当天撤销，释放原编号并移除无效待办');
+  let held = act(act(start(),'COMPLETE'),'PAUSE');
+  held = run(held,'TOGGLE_TODAY',{id:task(held,day(0)).id});
+  assert(!held.todayTasks.length && !checkInTimeline(held,'word').length,'日程或卡片撤销已暂停的完成项后，收回当天待办');
+  held = act(next(reload(held),day(1)),'RESUME');
+  assert(held.todayTasks.length===1 && task(held,day(1)).text==='课01' &&
+    !!error(held,'CHECKIN_BACKFILL',{id:'word',key:day(0)}),'暂停当天被收回的记录不再接受补卡，次日仅一个待办');
+  const pausedProgress = act(start({},30),'PAUSE');
+  const finished = act(save(pausedProgress,pausedProgress.checkIns[0],100),'RESUME');
+  assert(finished.todayTasks.length===1 && task(finished,day(0)).completed,'暂停中改进度为100%，同日恢复可见已完成日程');
+  let reset = next(act(act(start(),'COMPLETE'),'PAUSE'),day(1));
+  reset = edit(reset,{name:'课00',frequency:'weekly',weekdays:[3]});
+  reset = act(next(reload(reset),day(2)),'RESUME');
+  assert(task(reset,day(2)).text==='课00','暂停期间手改小编号，恢复时不能被旧完成记录覆盖');
+  let early = act(start(),'ADVANCE',day(2));
+  early = edit(next(act(early,'PAUSE'),day(3)),{frequency:'weekly',weekdays:[5]});
+  early = act(reload(early),'RESUME');
+  assert(checkInFutureTimeline(early,'word',1)[0].name==='课04' && task(next(early,day(4)),day(4)).text==='课04',
+    '提前完成第3节后暂停并改为每周五，第一个有效日从第4节开始');
+  const flexible = edit(act(start(),'ADVANCE',day(4)),{frequency:'weekly',weekdays:[1]});
+  assert(checkInFutureTimeline(flexible,'word',2)[1].name==='课06' &&
+    !previewCheckInRecord(act(flexible,'UNDO',day(4)),'word',day(4)), '改稀后保留提前快照，撤销后不留无效未来待办');
+  let dense = edit(act(start({frequency:'weekly',weekdays:[1]}),'ADVANCE',day(7)),{frequency:'daily'});
+  const jumped = next(dense,day(8));
+  const projected = checkInFutureTimeline(dense,'word',8).map(r=>r.name);
+  const actual = [];
+  for(let i=1;i<=8;i++) { dense = reload(next(dense,day(i))); actual.push(task(dense,day(i)).text); }
+  assert(actual.join() === '课03,课04,课05,课06,课07,课08,课02,课09' && projected.join()===actual.join() &&
+    task(jumped,day(8)).text==='课09','周频改每天，提前完成编号不重复，逐日、一次跨日和预览一致');
+  const quota = {frequency:'weekly',quota:3,carryOver:true};
+  let q = act(act(start(quota),'QUOTA_ADD'),'PAUSE');
+  assert(!!error(q,'CHECKIN_QUOTA_REMOVE',{id:'word'}),'暂停时不能通过次数减号回退进度');
+  q = act(next(reload(q),day(14)),'RESUME');
+  assert(quotaStatus(q,q.checkIns[0]).target===5 && checkInQuotaTimeline(q,'word')[0].target===5 &&
+    checkInQuotaTimeline(q,'word').length===2,'周一完成一次后暂停，整周暂停不加目标，恢复时详情与时间线均含两次欠账');
+  let later = edit(start(quota),{startDate:day(3)});
+  assert(!quotaStatus(later,later.checkIns[0]).active && !checkInQuotaTimeline(later,'word').length &&
+    !!error(later,'CHECKIN_QUOTA_ADD',{id:'word'}),'开始日期推迟到本周四，周一不能提前计次或记欠账');
+  later = act(next(later,day(3)),'QUOTA_ADD');
+  later = edit(next(later,day(5)),{quota:5});
+  later = next(reload(later),day(7));
+  assert(quotaStatus(later,later.checkIns[0]).target===9 && checkInQuotaTimeline(later,'word')[1].base===5 &&
+    checkInQuotaStats(later,'word',day(2)).total===0,'窗口内改次数按最后生效的目标结转，历史截止日期不读未来完成');
+  let converted = edit(act(start(),'COMPLETE'),quota);
+  const snapshot = JSON.stringify(record(converted,day(0)));
+  converted = reload(act(converted,'QUOTA_ADD'));
+  assert(task(converted,day(0)).text==='课01' && record(converted,day(0)).entries[0].name==='课02',
+    '同一天固定转配额，重启仍区分固定快照与次数明细');
+  converted = reload(act(converted,'QUOTA_REMOVE'));
+  assert(JSON.stringify(record(converted,day(0)))===snapshot && task(converted,day(0)).completed,
+    '撤销最后一次配额不会删除同日固定完成记录');
+  const qpause = next(act(start(),'PAUSE'),day(1));
+  const resumed = act(edit(qpause,quota),'RESUME');
+  assert(resumed.checkIns[0].name==='课01' && !resumed.todayTasks.length,'未完成后暂停，跨日切到配额不多耗用一期');
+  let toggled = edit(act(start(quota),'QUOTA_ADD'),{frequency:'daily',quota:0});
+  assert(task(next(toggled,day(1)),day(1)).text==='课02' && !!error(toggled,'CHECKIN_UNDO',{id:'word'}),
+    '配额改为固定后从下一编号继续，固定撤销不能破坏次数明细');
+  let switched = edit(next(act(start(quota),'QUOTA_ADD'),day(2)),{frequency:'monthly',quota:5});
+  switched = edit(next(act(switched,'QUOTA_ADD'),day(3)),quota);
+  switched = next(switched,day(7));
+  assert(quotaStatus(switched,switched.checkIns[0]).target===6 && checkInQuotaTimeline(switched,'word')[1].entries.length===0,
+    '周月互转后新系列从切换日开始，时间线不混入同周旧系列的记录');
+  assert(!!error(act(start(),'END'),'CHECKIN_RESUME',{id:'word'}),'普通恢复不能绕过历史打卡的恢复操作');
+
+  console.log('打卡改期、撤销、跨模式及传送回归');
+  const names = (d, n=3) => checkInFutureTimeline(d,'word',n).map(r=>r.name).join(',');
+  const progressAt = (d,key,progress,patch={}) => run(d,'CHECKIN_SAVE',
+    {checkIn:Object.assign(d.checkIns[0].clone(),patch),progress,key});
+  const weekly = {frequency:'weekly',weekdays:[1,3,6]};
+  const daily = {frequency:'daily',quota:0};
+  const plain = act(start({...quota,name:'游泳',autoIncrement:false}),'QUOTA_ADD');
+  const renamed = edit(plain,{name:'游泳第1次',autoIncrement:true});
+  const denied = act(renamed,'QUOTA_REMOVE');
+  assert(!!error(renamed,'CHECKIN_QUOTA_REMOVE',{id:'word'}) && record(denied,day(0)).count===1 &&
+    decodeBackup(encodeBackup(reload(denied))).checkIns[0].name==='游泳第1次','改名并打开递增后，无法验证的次数撤销不改变数据，重启及备份可读');
+  const legacy = plain.clone();
+  legacy.checkIns[0].autoIncrement = true;
+  const repairedQuota = decodeBackup(encodeBackup(legacy));
+  assert(repairedQuota.checkIns.length===1 && !repairedQuota.checkIns[0].autoIncrement && record(repairedQuota,day(0)).count===1,
+    '旧版纯文字配额误开自动递增时保留原计划和次数，按手动命名恢复');
+  for (const value of [0,50,100]) {
+    const moved = reload(progressAt(start(),day(2),value,{startDate:day(2)}));
+    const arrived = task(next(moved,day(2)),day(2));
+    assert(!moved.todayTasks.length && record(moved,day(2)).progress===value && arrived.progress===value &&
+      arrived.completed===(value===100),'指定新首期保存进度，到期准确接入日程 '+value+'%');
+  }
+  const pausedDone = act(act(start(),'COMPLETE'),'PAUSE');
+  const reopened = reload(act(act(next(pausedDone,day(1)),'RESUME'),'UNDO',day(0)));
+  assert(task(reopened,day(0)) && checkInTimeline(reopened,'word').length===2 &&
+    task(reload(act(reopened,'BACKFILL',day(0))),day(0)).completed,'跨日恢复后撤销暂停首日的完成，重新列为延期且仍可补卡');
+  const midnight = reload(progressAt(next(act(start(),'COMPLETE'),day(1)),day(0),30));
+  assert(task(midnight,day(0))?.progress===30 && !midnight.history.length,'跨午夜降低指定进度，已归档日程回到延期列表');
+  const changed = progressAt(edit(act(start(),'COMPLETE'),{startDate:day(2)}),day(0),40);
+  assert(!record(changed,day(0)) && !changed.todayTasks.length && names(changed,1)==='课01','新规则已移除今天，降低进度与直接撤销同样释放编号');
+  const movedEarlier = reload(act(edit(act(start({startDate:day(30)}),'PAUSE'),{startDate:day(2)}),'RESUME'));
+  assert(names(movedEarlier)==='课01,课02,课03' && previewCheckInRecord(movedEarlier,'word',day(3)).name==='课02' &&
+    task(next(movedEarlier,day(3)),day(3)).text==='课02','未开始的计划在暂停中提前开始日期，时间线、日历与跳日生成一致');
+  const together = progressAt(act(start(),'PAUSE'),day(0),100,weekly);
+  assert(task(next(act(next(reload(together),day(1)),'RESUME'),day(2)),day(2)).text==='课02',
+    '暂停中同时调整频率并设为100%，跨日后从下一编号继续');
+  const retyped = act(reload(progressAt(pausedDone,day(0),40,{name:'课99'})),'RESUME');
+  assert(task(retyped,day(0)).text==='课99' && names(retyped,1)==='课100','暂停中改名并降低进度，同日恢复采用新名称');
+  const twoEdits = act(act(edit(pausedDone,{name:'阅读01'}),'UNDO'),'RESUME');
+  assert(task(twoEdits,day(0)).text==='阅读01' && names(twoEdits,1)==='阅读02','分两次改前缀与撤销也不会还原旧名称');
+  const advanceThenEdit = edit(act(start(),'ADVANCE',day(2)),weekly);
+  const unbooked = reload(act(advanceThenEdit,'UNDO',day(2)));
+  const pausedUndo = act(act(act(advanceThenEdit,'PAUSE'),'UNDO',day(2)),'RESUME');
+  assert(names(unbooked)==='课02,课03,课04' && names(pausedUndo)===names(unbooked) &&
+    task(next(unbooked,day(5)),day(5)).text==='课03','调频后撤销提前完成，含暂停时撤销，按新规则刷新后续快照');
+  const postponed = reload(edit(act(start(),'ADVANCE',day(1)),{startDate:day(2)}));
+  assert(names(postponed)==='课02,课03,课04' && task(next(postponed,day(3)),day(3)).text==='课04',
+    '推迟开始日不重复占用新开始日前已经提前完成的编号');
+  const ending = act(act(act(start(),'ADVANCE',day(3)),'UNDO',day(3)),'END');
+  const afterEnd = act(next(ending,day(2)),'RESTORE');
+  assert(names(afterEnd)==='课03,课04,课05','结束后恢复重新计算已撤销的未来快照');
+  const arrivedEarly = act(next(act(act(start(),'ADVANCE',day(1)),'PAUSE'),day(1)),'RESUME');
+  assert(arrivedEarly.checkIns[0].name==='课02' && names(act(act(arrivedEarly,'UNDO'),'COMPLETE'),1)==='课03',
+    '恢复日恰逢提前完成，撤销再完成不会倒退');
+  const heldAside = edit(act(start({},45),'PAUSE'),{frequency:'weekly',weekdays:[2,4]});
+  assert(task(act(reload(edit(heldAside,daily)),'RESUME'),day(0)).progress===45 &&
+    task(act(next(heldAside,day(1)),'RESUME'),day(1)).progress===null,'暂停中改出再改回原周期保留45%，跨日新周期不沿用百分比');
+  assert(!checkInTimeline(act(act(heldAside,'END'),'RESTORE'),'word').length,'暂停改期后直接结束再恢复，不留下规则外的待办');
+  const booked = act(act(edit(act(start(),'ADVANCE',day(1)),quota),'QUOTA_ADD'),'QUOTA_ADD');
+  assert(record(booked,day(0)).entries.map(e=>e.name).join(',')==='课01,课03' && task(next(booked,day(1)),day(1)).text==='课02' &&
+    act(booked,'QUOTA_REMOVE').checkIns[0].name==='课03','按次数递增和减号均避开固定计划已提前完成的编号');
+  const asFixed = reload(edit(act(act(start(quota),'QUOTA_ADD'),'QUOTA_ADD'),daily));
+  const fixedStats = checkInStats(asFixed,'word');
+  assert(fixedStats.completed===2 && fixedStats.total===3 && fixedStats.currentStreak===0 &&
+    checkInEditableRecord(asFixed,asFixed.checkIns[0]).key===day(1),'次数转固定保留累计和原目标，次数明细不充当固定日完成');
+  const both = edit(act(edit(act(start(),'COMPLETE'),quota),'QUOTA_ADD'),daily);
+  const backToQuota = reload(edit(both,quota));
+  assert(checkInStats(both,'word').completed===2 && checkInStats(backToQuota,'word').completed===2 &&
+    checkInStats(backToQuota).total===4 && quotaStatus(backToQuota,backToQuota.checkIns[0]).completed===1,
+    '同日多次切换固定和次数，累计包含两种完成，固定完成不抵扣次数目标');
+  let acrossModes = edit(next(act(start(quota),'QUOTA_ADD'),day(1)),daily);
+  acrossModes = edit(next(act(acrossModes,'COMPLETE'),day(3)),quota);
+  assert(checkInStats(acrossModes,'word').completed===2 && checkInStats(acrossModes,'word',day(0)).completed===1 &&
+    !quotaStatus(acrossModes,acrossModes.checkIns[0]).completed && !checkInStats(acrossModes,'word').currentStreak,
+    '恢复次数计划累计保留历史，当前窗口独立结算，固定日不计入达标窗口');
+  const mixedUndo = reload(act(act(act(both,'UNDO'),'PAUSE'),'RESUME'));
+  assert(record(mixedUndo,day(0)).count===1 && task(mixedUndo,day(0)).text==='课01' && names(mixedUndo,1)==='课03',
+    '混合记录只撤销固定部分，暂停恢复不退回已完成的次数编号');
+  const restartQuota = reload(act(next(act(act(start(quota),'QUOTA_ADD'),'END'),day(14)),'RESTORE'));
+  assert(quotaStatus(restartQuota,restartQuota.checkIns[0]).target===3 && checkInQuotaStats(restartQuota,'word').completed===1,
+    '跨期恢复已结束计划保留历史，不再顺延结束时的欠账');
+  const overflow = act(start({...quota,name:'课9007199254740990'}),'QUOTA_ADD');
+  assert(!!error(overflow,'CHECKIN_QUOTA_ADD',{id:'word'}) && record(act(overflow,'QUOTA_ADD'),day(0)).count===1,
+    '下次编号将超过安全整数时拒绝继续加次');
+  const debt = act(act(act(next(start(quota),day(7)),'QUOTA_ADD'),'QUOTA_ADD'),'QUOTA_ADD');
+  assert(!quotaStatus(debt,debt.checkIns[0]).met && !checkInQuotaStats(debt,'word').longestStreak,'顺延后完成基础次数未补齐欠账，不计入连续达标');
+  for (const source of [act(next(start(),day(1)),'PAUSE'),act(next(act(next(start(),day(1)),'END'),day(2)),'RESTORE'),
+    edit(act(start(),'COMPLETE'),quota)]) {
+    const received = reload(receive(fresh(source.lastRolloverDate),sharePlan(source,'word')));
+    const keys = d => d.todayTasks.map(t=>[t.checkInKey,t.text,t.completed].join('/')).sort().join(',');
+    assert(keys(received)===keys(source),'单条传送保留真实在列任务，避免重建已移除待办 '+keys(source));
+  }
+  const remote = batchSnapshot(next(next(next(start(),day(1)),day(2)),day(3)));
+  let completedRemote = start();
+  for (const n of [1,2,3]) completedRemote = act(next(completedRemote,day(n)),'COMPLETE');
+  for (const type of ['PAUSE','END']) {
+    const local = reload(mergeBatch(next(act(start(),type),day(3)),remote).data);
+    assert(!local.todayTasks.length && !record(local,day(1)) && !record(local,day(2)),'本机停用期间不导入对端额外生成的待办 '+type);
+    const withCompleted = reload(mergeBatch(next(act(start(),type),day(4)),batchSnapshot(completedRemote)).data);
+    const resumedRemote = act(withCompleted,type==='PAUSE'?'RESUME':'RESTORE');
+    assert(task(resumedRemote,day(4)).text==='课05' && record(resumedRemote,day(3)).name==='课04' &&
+      (type==='PAUSE' || previewCheckInRestore(withCompleted,'word').name==='课05'),
+      '停用期间对端已经完成的编号受保护，恢复预告和生成均接续新进度 '+type);
+  }
+  const receivedQuota = reload(mergeBatch(next(start(quota),day(1)),batchSnapshot(act(next(start(quota),day(1)),'QUOTA_ADD'))).data);
+  assert(receivedQuota.checkIns[0].name==='课02' && record(act(receivedQuota,'QUOTA_ADD'),day(1)).entries[1].name==='课02',
+    '批量合并完成明细后对齐本机下次编号');
+  const olderAnchor = movedEarlier.clone();
+  olderAnchor.checkIns[0].nameAnchorDate=day(30);
+  assert(task(next(reload(olderAnchor),day(3)),day(3)).text==='课02','旧数据仍指向暂停前更晚的起点时，加载后以实际开始日为准');
+  const olderReady = unbooked.clone();
+  Object.assign(record(olderReady,day(2)),{name:'课03',rangeStart:3,rangeEnd:3,progress:40});
+  const recovered = reload(olderReady);
+  assert(names(recovered)==='课02,课03,课04' && record(recovered,day(2)).progress===40 &&
+    JSON.stringify(recovered)===JSON.stringify(reload(recovered)),'修正旧版重号的未来待办，保留进度且重复加载结果相同');
+  const manualReset = edit(act(start(),'ADVANCE',day(1)),{startDate:day(2),name:'课00'});
+  assert(names(manualReset)===names(reload(manualReset)) && task(next(reload(manualReset),day(2)),day(2)).text==='课00',
+    '手动重设数字与开始日，加载时不把手动起点误当作旧数据');
+  const arrivedOld = arrivedEarly.clone();
+  Object.assign(arrivedOld.checkIns[0],{name:'课01',rangeStart:1,rangeEnd:1,rangeUpdatedFor:'',nameAnchorDate:day(0)});
+  assert(names(act(act(reload(arrivedOld),'UNDO'),'COMPLETE'),1)==='课03','旧版恢复日错过提前快照，重启后撤销重完不会退号');
+  const roundTrip = edit(booked,daily);
+  assert(task(next(next(roundTrip,day(1)),day(2)),day(2)).text==='课04' && task(next(roundTrip,day(2)),day(2)).text==='课04',
+    '切回固定后提前快照到期，逐日打开和跳日均不额外消耗下次编号');
+  const pastBooked = edit(next(act(act(edit(act(start(),'ADVANCE',day(4)),quota),'QUOTA_ADD'),'QUOTA_ADD'),day(8)),daily);
+  assert(names(pastBooked)==='课04,课06,课07','在次数模式到期的课05继续占号，不补算次数期间的日程');
+  const textPlan = edit(act(start({name:'慢跑',autoIncrement:false}),'ADVANCE',day(2)),{name:'周末跑'});
+  const textResumed = act(next(act(act(textPlan,'PAUSE'),'UNDO',day(2)),day(1)),'RESUME');
+  assert(names(textResumed,1)==='周末跑','手动命名计划在暂停中撤销未来快照，跨日恢复也使用新名称');
+}
+
 console.log(`打卡逻辑：${passed} 项通过。`);

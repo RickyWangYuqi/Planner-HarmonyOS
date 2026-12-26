@@ -32,14 +32,14 @@ function load(relative) {
     getCurrentDirectory: () => project, getCanonicalFileName: file => file, getNewLine: () => '\n'
   }));
   const module = { exports: {} };
-  vm.runInThisContext(`(function(require,module,exports){${output.outputText}\n})`, { filename })(
+  vm.runInThisContext(`(function(require,module,exports,$r){${output.outputText}\n})`, { filename })(
     (request) => load(path.posix.normalize(path.posix.join(path.posix.dirname(relative), request))),
-    module, module.exports);
+    module, module.exports, name => name);
   modules.set(relative, module.exports);
   return module.exports;
 }
 
-const { AppData, Task } = load('model/PlanerModel');
+const { AppData, Task, Settings, AppAction } = load('model/PlanerModel');
 const { freshData, reduce, todayKey, addDays } = load('model/PlanerEngine');
 const { CardSize, buildCardData, cardSizeForDimension, cardSizeForRect, visibleTaskCount } = load('services/CardData');
 
@@ -175,6 +175,137 @@ function contrast(first, second) {
   const a = luminance(first), b = luminance(second);
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
+const legacy = sampleData();
+delete legacy.settings.cardTransparency;
+assert(Settings.copy(legacy.settings).cardTransparency===15, '旧数据默认透明度为 15%');
+for(const [value,expected] of [[0,10],[100,100],[120,100],[35,35],[NaN,15],['35',15]]) {
+  assert(Settings.copy({cardTransparency:value}).cardTransparency===expected,'透明度边界 '+value);
+}
+const toggle = new AppAction('SET_SETTINGS');
+toggle.settings = Settings.copy(legacy.settings);
+toggle.settings.cardTransparency = 55;
+toggle.settings.cardTransparent = true;
+const saved = reduce(legacy,toggle);
+assert(Settings.copy(JSON.parse(JSON.stringify(saved.settings))).cardTransparency===55,'自定义透明度持久化');
+toggle.settings.cardTransparent = false;
+assert(reduce(saved,toggle).settings.cardTransparency===55,'关闭透明保留透明度');
+for (const [mode, surface] of [['base', '#E0E0E0'], ['dark', '#505050']]) {
+  const colors = JSON.parse(readFileSync(path.join(project, 'entry/src/main/resources', mode, 'element/color.json'), 'utf8')).color;
+  assert(['text', 'soft', 'faint'].every(key => contrast(colors.find(c => c.name === 'card_glass_' + key).value, surface) >= 4.5),
+    mode + ' 毛玻璃三档文本与样例背板对比度至少为 4.5');
+}
+const { solarTerm } = load('services/SolarTerm');
+const names = '小寒 大寒 立春 雨水 惊蛰 春分 清明 谷雨 立夏 小满 芒种 夏至 小暑 大暑 立秋 处暑 白露 秋分 寒露 霜降 立冬 小雪 大雪 冬至'.split(' ');
+// 香港天文台公历与农历对照表 2026–2028，东八区交节日。
+const years = [
+  [5,20,4,18,5,20,5,20,5,21,5,21,7,23,7,23,7,23,8,23,7,22,7,22],
+  [5,20,4,19,6,21,5,20,6,21,6,21,7,23,8,23,8,23,8,23,7,22,7,22],
+  [6,20,4,19,5,20,4,19,5,20,5,21,6,22,7,22,7,22,8,23,7,22,6,21]
+];
+years.forEach((days, year) => {
+  assert(days.every((day,i) => {
+    const key = [2026 + year, String(1 + Math.floor(i / 2)).padStart(2,'0'), String(day).padStart(2,'0')].join('-');
+    return solarTerm(key) === names[i] && solarTerm(addDays(key,-1)) === names[(i+23)%24];
+  }), (2026+year) + ' 年全部交节日及前一天');
+});
+assert(solarTerm('2027-01-01') === '冬至' && solarTerm('2026-12-26') === '冬至', '冬至跨年延续至小寒前');
+const pictures = load('widget/TermImage');
+const images = names.map(term => pictures.termImage(term));
+assert(new Set(images).size === 24 && images.every(r => readFileSync(path.join(project,'entry/src/main/resources/base/media',
+  r.replace('app.media.', '')+'.svg'),'utf8').includes('<svg')), '每个节气对应独立的本地插图');
+const old = Settings.copy({ cardStyle: 'classic', cardGlass: true });
+assert(old.cardStyle === 'list' && !old.cardTransparent && old.cardGlass, '经典升级为一页清单，保留历史偏好');
+assert(Settings.copy({cardStyle:'foo', cardTransparent:1}).cardStyle === 'list' &&
+  !Settings.copy({cardTransparent:'true'}).cardTransparent, '未知样式和非法开关安全回退');
+const formConfig = JSON.parse(readFileSync(path.join(project,'entry/src/main/resources/base/profile/form_config.json'),'utf8'));
+const byName = key => formConfig.forms.find(f => f.name === key);
+const normal = byName('planer_widget'), clear = byName('planer_clear_widget'), blur = byName('planer_glass_widget');
+assert(normal.isDefault && !clear.isDefault && [normal, clear].every(f => f.transparencyEnabled && !f.enableBlurBackground),
+  '原有两种卡片保留名称并支持原位透明');
+assert(blur.enableBlurBackground && !blur.transparencyEnabled && !blur.isDefault, '独立毛玻璃卡片使用系统模糊背板');
+assert([normal,clear,blur].every(f=>f.supportDimensions.join(',')==='2*2,2*4,4*4' && f.resizable),
+  '三个入口均支持三尺寸和调整大小');
+const face = readFileSync(path.join(base,'widget/WidgetFace.ets'),'utf8');
+const viewMethods = ['isGlass','clearPanel','systemTheme','paper','seasonKey','seasonColor','dialColor','splitGap','paperOpacity','highTransparency','readingShadow'].map(name => {
+  const start = face.indexOf('  private '+name+'(');
+  if(start < 0) throw Error(name);
+  const end = face.indexOf('\n  private ',start+1);
+  return face.slice(start,end);
+});
+const View = vm.runInNewContext(ts.transpileModule('class Face {\n'+viewMethods.join('\n')+'\n}\nFace',
+  { compilerOptions: { target: ts.ScriptTarget.ES2021 } }).outputText,
+  { Color: { Transparent:'transparent' }, $r: r => r });
+const probe = Object.assign(new View(), {transparentHost:true,themeSystem:false});
+for(const [season,terms] of Object.entries({spring:'立春 雨水 惊蛰 春分 清明 谷雨',summer:'立夏 小满 芒种 夏至 小暑 大暑',
+  autumn:'立秋 处暑 白露 秋分 寒露 霜降',winter:'立冬 小雪 大雪 冬至 小寒 大寒'})) {
+  for (const term of terms.split(' ')) {
+    probe.term=term;
+    assert(probe.seasonKey()===season,term+' 配色归属 '+season);
+    for(const dark of [true,false]) {
+      probe.isDark=dark;
+      assert(['ink','soft','accent'].every(slot=>contrast(probe.seasonColor(slot),probe.seasonColor('surface'))>=4.5),
+        term+' 文字对比度 '+dark);
+    }
+  }
+}
+for(const slot of ['start','end','ring','surface']) {
+  assert(new Set(['forest','ink','sunset','seasalt'].map(preset=>{
+    probe.preset=preset;
+    return probe.dialColor(slot);
+  })).size===4,'双页进度四种预设分别配置 '+slot);
+}
+for(const form of [normal,clear,blur]) {
+  const source=readFileSync(path.join(project,'entry/src/main',form.src),'utf8');
+  const transparentHost=source.includes('transparentHost: true');
+  assert(transparentHost === !!form.transparencyEnabled, form.name+' 入口与系统背板一致');
+  const card=Object.assign(new View(),{transparentHost, cardStyle:transparentHost?'dial':'list',preset:'forest',isDark:true,themeSystem:false});
+  for(const on of [true,false]) {
+    card.cardTransparent=on;
+    assert(card.clearPanel()===(on && transparentHost) && card.isGlass()===!transparentHost &&
+      card.splitGap()===(card.clearPanel()?6:0), form.name+' 透明开关与毛玻璃相互独立 '+on);
+  }
+  assert(card.paper()===(transparentHost?'#112F2C':'transparent') && card.splitGap()===0,
+    form.name+' 实色双页无缝，毛玻璃款保留系统底色');
+}
+
+const content = readFileSync(path.join(base,'widget/WidgetContent.ets'),'utf8');
+const styleBinding = content.match(/cardStyle: (this\.cardStyle.+),/)[1];
+for(const style of ['list','dial','season']) {
+  const glass = Object.assign(new View(), {transparentHost:false,cardStyle:style,cardTransparent:true});
+  assert(vm.runInNewContext(styleBinding,glass)===style && glass.isGlass() && glass.paper()==='transparent',
+    style+' 毛玻璃固定开启，样式同步');
+  const panel = Object.assign(new View(),{transparentHost:true,cardTransparent:true,cardTransparency:10,cardStyle:style});
+  assert(panel.paperOpacity()===0.9 && panel.readingShadow().radius>0,style+' 低透明度仍保护文字');
+  panel.cardTransparency=70;
+  assert(Math.abs(panel.paperOpacity()-0.3)<0.001 && panel.readingShadow().radius>=6,style+' 高透明度加强文字对比');
+  panel.cardTransparency=100;
+  assert(panel.paperOpacity()===0 && panel.highTransparency(),style+' 背景完全透明且开启可读性保护');
+  panel.cardTransparent=false;
+  assert(panel.paperOpacity()===1 && panel.readingShadow().radius===0,style+' 实色模式去掉文字阴影');
+  const input = sampleData();
+  input.settings.cardStyle = style;
+  input.settings.cardTransparent = true;
+  input.settings.cardTransparency = 50;
+  input.settings.themeMode = 'light';
+  input.todayTasks[0].completed = true;
+  input.todayTasks[2].text = input.todayTasks[0].text;
+  const copy = input.clone();
+  for (const size of Object.values(CardSize)) {
+    const view = buildCardData(copy,size,false);
+    assert(view.cardStyle === style && view.cardTransparent && view.cardTransparency===50 && !view.themeSystem &&
+      view.leadIndex === 2 && view.otherIndices.join(',') === '0,1' && view.ids[2] === input.todayTasks[2].id &&
+      view.futureIds.length === 2 && view.size === size, style+' '+size+' 保留透明度和原始任务映射');
+  }
+}
+const doneData = sampleData();
+doneData.settings.cardStyle='season';
+doneData.todayTasks.forEach(t=>t.completed=true);
+const doneView = buildCardData(doneData,CardSize.LARGE,true);
+assert(doneView.leadIndex === -1 && doneView.otherIndices.length===3 && doneView.progress===100,'全部完成后展示所有可撤销条目');
+doneData.todayTasks=[];
+const emptyView = buildCardData(doneData,CardSize.LARGE,true);
+assert(emptyView.leadIndex === -1 && emptyView.otherIndices.length===0 && emptyView.futureIds.length===2,'空日程仍显示未来条目');
+
 const themeSample = sampleData();
 const originalSample = JSON.stringify(themeSample);
 const combinations = ['seasalt', 'forest', 'sunset', 'ink'].flatMap(preset => [false, true].map(dark => {
