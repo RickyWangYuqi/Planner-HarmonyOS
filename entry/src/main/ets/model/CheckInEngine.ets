@@ -1,9 +1,10 @@
 // 打卡业务只使用传入的真实业务日期；浏览未来日期不产生任何新周期。
 import { AppAction, AppData, HistoryEntry, Task } from './PlanerModel';
+import { completeProgress, copyProgress, setProgress, undoProgress } from './CompletionProgress';
 import { CheckInItem, CheckInRecord, CheckInRange, CheckInStats, CheckInSchedule, CheckInPause, CheckInNamePattern, CheckInEntry, CheckInQuotaStatus, CheckInQuotaWindow } from './CheckInModel';
 
 function actualDate(data: AppData): string { return data.lastRolloverDate || data.currentDate; }
-function validDate(key: string): boolean {
+export function validDate(key: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
   const parts = key.split('-').map((part: string): number => Number(part));
   const date = new Date(parts[0], parts[1] - 1, parts[2], 12);
@@ -117,11 +118,16 @@ export function validateCheckIn(item: CheckInItem): string {
 
 // 历史日期使用当时的节律与暂停区间；不存在的月日自然跳过，不挪到月底。
 export function isCheckInDate(item: CheckInItem, key: string): boolean {
-  if (!validDate(key) || (item.deletedDate && key >= item.deletedDate)) return false;
+  if (!validDate(key)) return false;
   const schedule = scheduleOf(item, key);
-  if (schedule.quota > 0 || !validDate(schedule.startDate) || key < schedule.startDate || key < schedule.effectiveFrom) return false;
+  return validDate(schedule.startDate) && matchesSchedule(item, schedule, key, dateValue(key));
+}
+
+// 调用方已校验日期。统计中同一天的多个计划可共用星期和月日。
+function matchesSchedule(item: CheckInItem, schedule: CheckInSchedule, key: string, date: Date): boolean {
+  if (item.deletedDate && key >= item.deletedDate) return false;
+  if (schedule.quota > 0 || key < schedule.startDate || key < schedule.effectiveFrom) return false;
   if (pausedOn(item, key)) return false;
-  const date = dateValue(key);
   if (schedule.frequency === 'weekly') return schedule.weekdays.includes(date.getDay());
   if (schedule.frequency === 'monthly') return schedule.monthDays.includes(date.getDate());
   return true;
@@ -301,7 +307,7 @@ export function checkInQuotaStats(data: AppData, itemId: string, through: string
   windows.forEach((window: CheckInQuotaWindow): void => {
     // 暂停窗口若有完成（例如结束当天已完成），仍按当期目标计入统计。
     if (window.paused && window.completed === 0) return;
-    stats.total += window.base; stats.completed += window.completed;
+    stats.total += window.base; stats.completed += window.completed; stats.quotaCompleted += window.completed;
     if (window.met) {
       streak++; last = streak; stats.longestStreak = Math.max(stats.longestStreak, streak);
     } else if (window.end < today) { streak = 0; last = 0; }
@@ -376,7 +382,7 @@ function addQuotaCompletion(data: AppData, item: CheckInItem, key: string): stri
   let record = recordFor(data, item.id, key);
   if (!record) {
     record = new CheckInRecord(); record.itemId = item.id; record.key = key; record.group = item.group;
-    record.status = 'completed'; record.progress = null; record.generatedAt = new Date().toISOString();
+    record.status = 'completed'; setProgress(record, null); record.generatedAt = new Date().toISOString();
     data.checkInRecords.push(record);
   } else if (record.count === 0) {
     record.fixedSnapshot = true;
@@ -386,7 +392,7 @@ function addQuotaCompletion(data: AppData, item: CheckInItem, key: string): stri
   if (item.autoIncrement) setQuotaName(item, availableQuotaName(data, item, nextCheckInName(item)));
   if (record.fixedSnapshot) return '';
   record.status = 'completed'; record.name = entry.name; record.completedAt = entry.completedAt;
-  record.backfilled = false; record.advanced = false; record.progress = null; record.taskId = '';
+  record.backfilled = false; record.advanced = false; setProgress(record, null); record.taskId = '';
   const pattern = parseCheckInName(entry.name);
   record.useRange = pattern.valid; record.rangeStart = pattern.valid ? pattern.start : 0; record.rangeEnd = pattern.valid ? pattern.end : 0;
   return '';
@@ -594,7 +600,7 @@ export function taskFor(data: AppData, record: CheckInRecord): Task {
   // 已删除的目录不因历史撤销而复活，原历史快照仍保留当时归属。
   task.group = record.group && data.groups.includes(record.group) ? record.group : null;
   task.text = checkInTaskText(record); task.createdAt = record.generatedAt || new Date().toISOString();
-  task.scheduledDate = record.key; task.completed = record.status === 'completed'; task.progress = record.progress;
+  task.scheduledDate = record.key; task.completed = record.status === 'completed'; copyProgress(record, task);
   task.completedAt = record.completedAt || null;
   task.completedDate = record.completedAt ? (record.advanced ? record.key : actualCompletionDate(record.completedAt)) : null;
   return task;
@@ -603,7 +609,7 @@ function actualCompletionDate(timestamp: string): string {
   const date = new Date(timestamp);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
-function ensureRecordTask(data: AppData, record: CheckInRecord): void {
+function ensureRecordTask(data: AppData, record: CheckInRecord, previousIndex: number = -1): void {
   const today = actualDate(data);
   if (record.status !== 'ready' || record.taskDetached || record.key > today) return;
   const item = data.checkIns.find(value => value.id === record.itemId);
@@ -613,7 +619,9 @@ function ensureRecordTask(data: AppData, record: CheckInRecord): void {
     if (item.paused || (!mixed && !isCheckInDate(item, today))) return;
   }
   if (allTasks(data).some((task: Task): boolean => task.checkInId === record.itemId && task.checkInKey === record.key)) return;
-  data.todayTasks.push(taskFor(data, record));
+  const task = taskFor(data, record);
+  if (previousIndex < 0) data.todayTasks.push(task);
+  else data.todayTasks.splice(previousIndex, 0, task);
 }
 function advanceCurrentName(item: CheckInItem, record: CheckInRecord): void {
   item.name = record.name; item.nameVersion = 1;
@@ -688,6 +696,41 @@ function scheduleSnapshot(item: CheckInItem, effectiveFrom: string): CheckInSche
   schedule.quota = item.quota; schedule.carryOver = item.carryOver;
   return schedule;
 }
+
+function fixedScheduleChanged(old: CheckInItem, item: CheckInItem): boolean {
+  return old.startDate !== item.startDate || old.frequency !== item.frequency ||
+    old.quota !== item.quota || old.carryOver !== item.carryOver ||
+    old.weekdays.join(',') !== item.weekdays.join(',') || old.monthDays.join(',') !== item.monthDays.join(',');
+}
+
+function removeOnQuotaSwitch(task: Task, itemId: string, today: string, future: boolean): boolean {
+  return task.checkInId === itemId && (future || (task.checkInKey >= today && !task.completed));
+}
+
+// 保存确认只统计会从日程列表移除的关联项，与下方实际过滤使用同一条件。
+export function removedQuotaSwitchTasks(data: AppData, item: CheckInItem): number {
+  if (!item.id || item.quota <= 0 || !data.checkIns.some(plan => plan.id === item.id && plan.quota === 0)) return 0;
+  const today = actualDate(data);
+  return data.todayTasks.filter(task => removeOnQuotaSwitch(task, item.id, today, false)).length +
+    data.futureTasks.filter(task => removeOnQuotaSwitch(task, item.id, today, true)).length;
+}
+
+// 只提示新节律实际会移除的未完成进度。历史、完成记录和暂停当天暂收的快照按保存规则保留。
+export function removedCheckInProgress(data: AppData, item: CheckInItem): CheckInRecord[] {
+  if (!item.id) return [];
+  const old = data.checkIns.find(plan => plan.id === item.id);
+  if (!old || (item.quota > 0 && old.quota > 0) || !fixedScheduleChanged(old, item)) return [];
+  const today = actualDate(data);
+  const schedule = scheduleSnapshot(item, today);
+  return data.checkInRecords.filter(record => {
+    if (record.itemId !== item.id || record.key < today || record.status === 'completed' ||
+      record.count > 0 || record.progress === null || record.progress <= 0) return false;
+    if (item.quota > 0) return true;
+    if (old.paused && record.key === today && withdrawnCheckIn(old, record)) return false;
+    return countSchedule(schedule, record.key, record.key) === 0;
+  });
+}
+
 export function saveItem(data: AppData, source: CheckInItem): CheckInItem {
   const item = CheckInItem.copy(source); const today = actualDate(data);
   item.name = item.name.trim(); item.nameVersion = 1;
@@ -737,9 +780,8 @@ export function saveItem(data: AppData, source: CheckInItem): CheckInItem {
     if (switching) {
       data.checkInRecords = data.checkInRecords.filter((record: CheckInRecord): boolean =>
         record.itemId !== item.id || record.key < today || record.status === 'completed' || record.count > 0);
-      data.todayTasks = data.todayTasks.filter((task: Task): boolean =>
-        task.checkInId !== item.id || task.checkInKey < today || task.completed);
-      data.futureTasks = data.futureTasks.filter((task: Task): boolean => task.checkInId !== item.id);
+      data.todayTasks = data.todayTasks.filter((task: Task): boolean => !removeOnQuotaSwitch(task, item.id, today, false));
+      data.futureTasks = data.futureTasks.filter((task: Task): boolean => !removeOnQuotaSwitch(task, item.id, today, true));
     }
     if (old.group !== item.group) {
       data.checkInRecords.forEach((record: CheckInRecord): void => {
@@ -750,9 +792,7 @@ export function saveItem(data: AppData, source: CheckInItem): CheckInItem {
     return item;
   }
   const todayRecord = recordFor(data, item.id, today);
-  const scheduleChanged = old.startDate !== item.startDate || old.frequency !== item.frequency ||
-    old.quota !== item.quota || old.carryOver !== item.carryOver ||
-    old.weekdays.join(',') !== item.weekdays.join(',') || old.monthDays.join(',') !== item.monthDays.join(',');
+  const scheduleChanged = fixedScheduleChanged(old, item);
   if (scheduleChanged) {
     // 同一天的再次编辑替换当日版本；旧的未来生效版本不能在到期时覆盖新设置。
     // 今天的次数明细保留原配额规则，明天起按新节律。同日另有固定快照时仍可单独处理。
@@ -860,7 +900,7 @@ function saveProgress(data: AppData, item: CheckInItem, progress: number | null 
   if (!record || (record.count > 0 && !record.fixedSnapshot)) return;
   const wasCompleted = record.status === 'completed';
   const wasAdvanced = record.advanced;
-  record.progress = progress === null ? null : Math.round(progress);
+  setProgress(record, progress);
   if (record.progress !== null) {
     const completed = record.progress >= 100;
     if (completed && !wasCompleted) record.completedAt = new Date().toISOString();
@@ -897,7 +937,7 @@ function saveProgress(data: AppData, item: CheckInItem, progress: number | null 
   const linked = allTasks(data).find((task: Task): boolean => task.checkInId === item.id && task.checkInKey === recordKey);
   if (linked) {
     linked.text = record.name;
-    linked.progress = record.progress; linked.completed = record.status === 'completed';
+    copyProgress(record, linked); linked.completed = record.status === 'completed';
     linked.completedAt = record.completedAt || null;
     linked.completedDate = record.completedAt ? (record.advanced ? record.key : actualCompletionDate(record.completedAt)) : null;
   } else if (!item.paused && !record.taskDetached && record.key === actualDate(data)) {
@@ -961,7 +1001,7 @@ export function applyCheckInAction(data: AppData, action: AppAction): void {
     const preview = previewCheckInRecord(data, item.id, key); if (!preview) return;
     if (!record) { record = preview; data.checkInRecords.push(record); }
     record.status = 'completed'; record.advanced = true; record.backfilled = false;
-    if (record.progress !== null) record.progress = 100;
+    completeProgress(record);
     record.completedAt = new Date().toISOString(); record.generatedAt = record.completedAt; record.taskId = '';
     refreshResumeProjections(data, item, nextDay(today)); return;
   }
@@ -969,8 +1009,11 @@ export function applyCheckInAction(data: AppData, action: AppAction): void {
   if (action.type === 'CHECKIN_GENERATE') { generate(data, item, record, action); return; }
   if (action.type === 'CHECKIN_UNDO') {
     const wasAdvanced = record.advanced;
+    // 仍在首页的已完成项恢复到原位，历史补卡和已改期的条目继续按原规则处理。
+    const previousIndex = data.todayTasks.findIndex(task => task.checkInId === item.id && task.checkInKey === key);
+    const anchor = data.todayAnchorId;
     record.status = 'ready'; record.completedAt = ''; record.advanced = false; record.taskDetached = false;
-    if (record.progress !== null && record.progress >= 100) record.progress = 0;
+    undoProgress(record);
     removeLinkedTask(data, record);
     if (key >= today && releaseOffSchedule(data, item, record)) {
       refreshResumeProjections(data, item, nextDay(today));
@@ -982,7 +1025,9 @@ export function applyCheckInAction(data: AppData, action: AppAction): void {
       return;
     }
     reopenPeriod(item, record, today, wasAdvanced);
-    ensureRecordTask(data, record); return;
+    ensureRecordTask(data, record, previousIndex);
+    if (previousIndex >= 0 && anchor && data.todayTasks[previousIndex]?.id === anchor) data.todayAnchorId = anchor;
+    return;
   }
   if (action.type === 'CHECKIN_BACKFILL' || action.type === 'CHECKIN_COMPLETE') {
     if (action.type === 'CHECKIN_BACKFILL') {
@@ -990,10 +1035,14 @@ export function applyCheckInAction(data: AppData, action: AppAction): void {
       if (action.text.length > 0) nameSnapshot(record, action.text.trim());
     }
     record.status = 'completed'; record.completedAt = new Date().toISOString(); record.advanced = false;
-    if (record.progress !== null) record.progress = 100;
+    completeProgress(record);
     if (action.notes !== undefined) record.notes = action.notes.trim();
     const task = allTasks(data).find((value: Task): boolean => value.checkInId === item.id && value.checkInKey === key);
-    if (task) { task.text = checkInTaskText(record); task.completed = true; task.completedAt = record.completedAt; task.completedDate = today; if (task.progress !== null) task.progress = 100; }
+    if (task) {
+      task.text = checkInTaskText(record); task.completed = true;
+      task.completedAt = record.completedAt; task.completedDate = today;
+      copyProgress(record, task);
+    }
     // 补卡只落独立历史快照；从未生成的过去周期不会因此产生当日日程。
   }
 }
@@ -1044,9 +1093,9 @@ export function syncCheckInCompletion(data: AppData): void {
     if (!record || record.status === 'pending') return;
     record.group = task.group || '';
     // 普通日程/卡片修改进度同样写回周期，重启和撤销后不丢失百分比。
-    record.progress = task.progress;
-    if (task.completed && record.progress !== null) { record.progress = 100; task.progress = 100; }
-    else if (!task.completed && record.progress !== null && record.progress >= 100) { record.progress = 0; task.progress = 0; }
+    if (task.completed && record.status !== 'completed') completeProgress(task);
+    else if (!task.completed && record.status === 'completed') undoProgress(task);
+    copyProgress(task, record);
     if (task.completed && record.status !== 'completed') { record.status = 'completed'; record.completedAt = task.completedAt || new Date().toISOString(); }
     else if (!task.completed && record.status === 'completed') {
       const wasAdvanced = record.advanced;
@@ -1499,16 +1548,20 @@ export function checkInStats(data: AppData, itemId: string = '', through: string
   const pastQuotaGoals = new Map<string, number>();
   if (dates.length > 0) {
     dates.sort();
-    for (let key = dates[0]; key <= end; key = nextDay(key)) {
+    // dates 已包含校验过的计划及历次节律起点。只有多段规则才需要逐日查找当期版本。
+    const validStarts = new Set<string>(dates);
+    const singleSchedules = fixedItems.map(item => item.schedules.length <= 1 ? scheduleOf(item, dates[0]) : undefined);
+    for (let key = dates[0]; key.length === 10 && key <= end; key = nextDay(key)) {
+      const day = dateValue(key);
       let expected = 0; let completed = 0;
-      fixedItems.forEach((item: CheckInItem): void => {
+      fixedItems.forEach((item: CheckInItem, index: number): void => {
         const record = byPeriod.get(item.id + '\u0000' + key);
         const currentSeries = series.get(item.id);
+        const schedule = singleSchedules[index] || scheduleOf(item, key);
         if (currentSeries && key >= currentSeries) {
           if (!record) return;
         } else if (hadQuota.has(item.id) || record?.count) {
-          if (record?.count) stats.completed += record.count;
-          const schedule = scheduleOf(item, key);
+          if (record?.count) { stats.completed += record.count; stats.quotaCompleted += record.count; }
           if (schedule.quota > 0 && key >= schedule.startDate && key >= schedule.effectiveFrom) {
             const windowKey = item.id + '\u0000' + schedule.frequency + quotaWindowStart(schedule, key);
             if (!pausedOn(item, key) || record?.count || pastQuotaGoals.has(windowKey)) pastQuotaGoals.set(windowKey, schedule.quota);
@@ -1518,9 +1571,18 @@ export function checkInStats(data: AppData, itemId: string = '', through: string
           }
         }
         if (record?.count && !record.fixedSnapshot) return;
-        if ((record && visibleRecord(item, record)) || isCheckInDate(item, key)) { expected++; if (record?.status === 'completed') completed++; }
+        if ((record && visibleRecord(item, record)) ||
+          (validStarts.has(schedule.startDate) && matchesSchedule(item, schedule, key, day))) {
+          expected++;
+          if (record?.status === 'completed') completed++;
+          else if (itemId && !item.quota && !item.endedDate && !item.deleted && key < actualDate(data)) {
+            // 复用应打日判定，含没有快照的漏打日，不受近期预览条数限制。
+            stats.missedDates.push(key);
+          }
+        }
       });
       (orphanByDate.get(key) || []).forEach((record: CheckInRecord): void => { expected++; if (record.status === 'completed') completed++; });
+      stats.fixedTotal += expected;
       stats.total += expected; stats.completed += completed;
       if (expected === 0) continue;
       if (completed === expected) { streak++; lastComplete = streak; stats.longestStreak = Math.max(stats.longestStreak, streak); }
@@ -1531,7 +1593,7 @@ export function checkInStats(data: AppData, itemId: string = '', through: string
   stats.currentStreak = lastComplete;
   quotaItems.forEach((item: CheckInItem): void => {
     const quota = checkInQuotaStats(data, item.id, end);
-    stats.total += quota.total; stats.completed += quota.completed;
+    stats.total += quota.total; stats.completed += quota.completed; stats.quotaCompleted += quota.completed;
     if (itemId) {
       stats.currentStreak = quota.currentStreak;
       stats.longestStreak = quota.longestStreak;

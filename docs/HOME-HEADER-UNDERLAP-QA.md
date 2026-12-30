@@ -18,7 +18,7 @@
 
 参考 npm `@deveco/deveco-cli 1.3.9` 的 HdsNavigation 文档（`API参考/UI_Design_Kit_UI设计套件/ArkTS组件/HdsNavigation_导航根视图容器/ui-design-hdsnavigation`），并核对本机 SDK 的 List contentStartOffset 与 HitTestMode 类型定义。工具均通过项目 `scripts/deveco.ps1` 调用。
 
-1. `test-home-header.mjs` 35、`test-drag.mjs` 210、`test-scroll-form.mjs` 27、`test-tablet.mjs` 26、`test-index-sheets.mjs` 22，共 320 项断言通过。覆盖视觉比例、原生留白、负偏移、手势隔离、标题命中接线、拖动有效范围与底部渐隐坐标；静态接线断言不能代替 ArkUI 渲染验证。
+1. `test-home-header.mjs` 35、当轮拖动边界验证 210、`test-scroll-form.mjs` 27、`test-tablet.mjs` 26、`test-index-sheets.mjs` 22，共 320 项断言通过。覆盖视觉比例、原生留白、负偏移、手势隔离、标题命中接线、拖动有效范围与底部渐隐坐标；静态接线断言不能代替 ArkUI 渲染验证。
 2. `check arkts` 检查 45 文件无错误；release 签名构建成功。保留既有输入控制器设备能力与混淆警告。
 3. HUAWEI Mate 80 Pro Max / API 26 覆盖安装并启动，Smoke PASS。真机截图确认：收起后日程经过日期、当日标题与状态栏区域时渐变模糊；下拉能恢复展开标题；最终修正后日历及新增日程页均可打开。验证用新增表单未填写、未提交，随后关闭。
 4. 未卸载或清空应用。未完成本轮数据文件前后比较：自动审批拒绝把设备完整私密日程数据复制到本地项目，理由为缺少明确导出授权，因此停止该额外检查。不能据此宣称数据逐项一致。

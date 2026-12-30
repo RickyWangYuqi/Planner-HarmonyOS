@@ -51,8 +51,10 @@ const classSource = cardSource.slice(start, end)
   .replace('@Component', '').replace('export struct TaskCardView', 'class TaskCardView')
   .replace(/@StorageProp\('[^']+'\)\s*/g, '').replace(/@Watch\('[^']+'\)\s*/g, '')
   .replace(/@(?:Prop|State)\s+/g, '') + '\n}\nglobalThis.ComponentClass = TaskCardView;';
+let clock = 1000;
 const context = vm.createContext({
-  ...model, ...engine, console,
+  ...model, ...engine, ...loadModel('../components/ToggleGuard'), console,
+  Date: class extends Date { static now() { return clock; } },
   Palette: class {}, Materials: { fallback: () => '' }, Motion: { reveal: () => ({}) }
 });
 vm.runInContext(transpile(classSource, cardPath), context, { filename: cardPath });
@@ -68,7 +70,24 @@ function card(fields = {}, props = {}) {
   return value;
 }
 
+{
+  const c = card();
+  let clicks = 0;
+  c.onToggle = () => { clicks++; };
+  c.toggleTask(); clock += 305; c.toggleTask();
+  assert(clicks === 1, '同一日程连点不会在刚完成后立即撤销');
+  clock += 95; c.toggleTask();
+  assert(clicks === 2, '日程完成后可以正常撤销');
+  c.task = task({ id: 'another' }); c.toggleTask();
+  assert(clicks === 3, '不同日程互不阻塞');
+}
+
 console.log('1) 延期提示的显示时机');
+assert(card({ completed: true }, { showDates: true }).toggleLabel() === '标记为未完成，布局验证', '旧版已完成的未来日程可撤销，读屏提示与点击效果一致');
+assert(card({ completed: true, dueDate: '2026-11-09' },
+  { showDates: true, retainCompletedFutureUntilDue: true }).toggleLabel() === '标记为未完成，布局验证', '保留至截止日可撤销且能区分具体日程');
+assert(card({ scheduledDate: '2026-11-10', dueDate: '2026-11-10' }, { viewedDate: '2026-11-10' })
+  .toggleLabel().includes('归入历史'), '预览提前完成时读出归档后果');
 assert(card({ scheduledDate: '2026-11-07' }).delayLabel() === '延期 2 天', '真实今天已过计划日时显示实际延期天数');
 assert(card({ scheduledDate: '2026-11-09' }, { viewedDate: '2026-11-10' }).delayLabel() === '预计延期 1 天', '浏览未来时对尚未到期的旧计划显示预计延期');
 assert(card({ scheduledDate: '2026-11-07' }, { viewedDate: '2026-11-10' }).delayLabel() === '延期 2 天', '浏览未来不把已真实延期的旧计划降级为预计延期');

@@ -3,6 +3,7 @@ import { CheckInItem, CheckInPause, CheckInRecord } from './CheckInModel';
 import { realDateOf, placeReceivedTask, reduce } from './PlanerEngine';
 import { alignQuotaName, isCheckInDate, saveItem, taskFor, validateCheckIn } from './CheckInEngine';
 import { dateOk } from './GestureTransfer';
+import { copyProgress } from './CompletionProgress';
 
 export const batchPrefix = 'planerharmony://schedule/receive?v=2&data=';
 
@@ -128,7 +129,7 @@ export function mergeBatch(local: AppData, json: string): BatchResult {
     if (localRecord && day) {
       // 周期完成记录与归档卡片分别去重；接收端撤销过的周期保持原状态。
       if (!task.completed || localRecord.status !== 'completed' || localRecord.taskDetached) return;
-      task.progress = localRecord.progress;
+      copyProgress(localRecord, task);
       task.group = localRecord.group || null;
       task.completedAt = localRecord.completedAt || task.completedAt;
     } else if (localRecord) {

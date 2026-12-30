@@ -55,6 +55,13 @@ export class Materials {
     const color = danger ? palette.dangerSoft : (selected ? palette.accentSoft : palette.panel);
     return (selected || danger ? '#80' : '#65') + color.substring(1);
   }
+  // 打卡日和开始日期使用同一组选中态。只叠一层主题色，保留下方的面板材质。
+  static choiceFill(palette: Palette): ResourceColor {
+    return (Materials.mode(palette) === ThemeColorMode.DARK ? '#20' : '#13') + palette.accent.substring(1);
+  }
+  static choiceBorder(palette: Palette): ResourceColor {
+    return '#85' + palette.accent.substring(1);
+  }
   static toolbar(palette: Palette): uiMaterial.ImmersiveMaterial | undefined {
     if (deviceInfo.apiAvailable('26.0.0')) {
       if (Materials.supported()) {

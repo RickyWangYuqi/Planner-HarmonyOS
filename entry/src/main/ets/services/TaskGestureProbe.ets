@@ -19,7 +19,7 @@ export class TaskGestureProbe {
 
   async start(context: common.UIAbilityContext, makeLink: () => string | Promise<string>, title: string, feedback: (text: string) => void): Promise<void> {
     return this.listen(context, async () => new systemShare.SharedData({ utd: uniformTypeDescriptor.UniformDataType.HYPERLINK,
-      content: await makeLink(), title: title }), feedback);
+      content: await Promise.resolve(makeLink()), title: title }), feedback);
   }
 
   async listen(context: common.UIAbilityContext, makePayload: () => Promise<systemShare.SharedData>,
@@ -35,7 +35,10 @@ export class TaskGestureProbe {
         if (generation !== this.generation) return;
         try {
           let payload: systemShare.SharedData;
-          try { payload = await makePayload(); } catch (error) { feedback(String(error)); return; }
+          try { payload = await makePayload(); } catch (error) {
+            if (generation === this.generation) feedback(String(error));
+            return;
+          }
           if (generation !== this.generation) return;
           await target.share(payload);
           console.info('TaskGestureProbe handed to Share Kit');

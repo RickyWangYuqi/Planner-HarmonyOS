@@ -80,7 +80,7 @@ struct PlanerPreview {
             data: this.data,
             palette: this.colors(),
             section: 'future',
-            onAction: (action: AppAction): void => this.apply(action),
+            onAction: (action: AppAction): string => { this.apply(action); return ''; },
             onClose: (): void => { this.view = 'settings'; }
           })
         }

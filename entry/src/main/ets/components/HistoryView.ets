@@ -99,7 +99,7 @@ export struct HistoryView {
 
   build() {
     HdsNavigation() {
-      ArchiveList({ rows: $rows, palette: this.palette, windowWidth: this.windowWidth, readingPosition: this.readingPosition,
+      ArchiveList({ rows: this.rows, palette: this.palette, windowWidth: this.windowWidth, readingPosition: this.readingPosition,
         motion: this.headerMotion, scrollId: 'history-scroll', datePrefix: '',
         record: (row: ArchiveRow) => { this.record(row); }, empty: () => { this.empty(); } })
     }.width('100%').height('100%').backgroundColor(this.palette.bg)

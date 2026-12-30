@@ -32,7 +32,7 @@ export default class EntryFormAbility extends FormExtensionAbility {
   }
 
   onFormEvent(formId: string, message: string): void {
-    hilog.info(DOMAIN, TAG, '卡片事件：%{public}s %{public}s', formId, message);
+    hilog.info(DOMAIN, TAG, '收到卡片事件');
     this.handleEvent(formId, message).catch((error: BusinessError): void => {
       hilog.error(DOMAIN, TAG, '处理卡片事件失败：%{public}s', JSON.stringify(error));
     });
@@ -62,36 +62,47 @@ export default class EntryFormAbility extends FormExtensionAbility {
 
   // 卡片勾选或刷新：勾选写回文件后同步所有卡片，普通刷新只更新当前实例。
   private async handleEvent(formId: string, message: string): Promise<void> {
+    let parsed: Record<string, Object>;
     try {
-      const parsed: Record<string, Object> = JSON.parse(message) as Record<string, Object>;
+      parsed = JSON.parse(message) as Record<string, Object>;
+    } catch (_) {
+      if (message.indexOf('refresh') >= 0) await this.refresh(formId);
+      else hilog.warn(DOMAIN, TAG, '无法解析卡片消息');
+      return;
+    }
+    try {
       // 事件载荷可能被包在 params 里下发，两种形态都接受，避免因封装差异静默不响应。
       const nested = parsed ? parsed['params'] : undefined;
       const body: Record<string, Object> = nested && typeof nested === 'object' ?
         nested as Record<string, Object> : parsed;
       const action: string = body && typeof body['action'] === 'string' ? body['action'] as string : '';
       const id: string = body && typeof body['id'] === 'string' ? body['id'] as string : '';
+      const mark = body && typeof body['expectedMark'] === 'string' ? body['expectedMark'] as string : '';
       if (action === 'toggle' && id) {
-        const changed: boolean = await CardWriter.toggleToday(this.context, id);
+        const changed: boolean = await CardWriter.toggleToday(this.context, id, mark);
         if (changed) {
           // 先保证被点的那张卡片立刻回显，再同步其它实例。
           await this.refresh(formId);
           await this.refreshAll();
         } else {
           // 卡片展示的数据可能已过期（该日程被删除或已归档），刷新一次即可回到最新视图。
-          hilog.warn(DOMAIN, TAG, '卡片勾选未命中当日日程：%{public}s', id);
+          hilog.warn(DOMAIN, TAG, '当日日程或勾选状态已变化');
           await this.refresh(formId);
         }
         return;
       }
       if (action === 'completeFuture' && id) {
-        const done: boolean = await CardWriter.completeFuture(this.context, id);
-        if (!done) hilog.warn(DOMAIN, TAG, '卡片勾选未命中未来日程：%{public}s', id);
+        const retention = typeof body['expectedRetention'] === 'string' ? body['expectedRetention'] as string : '';
+        const done: boolean = await CardWriter.completeFuture(this.context, id, mark, retention);
+        if (!done) hilog.warn(DOMAIN, TAG, '未来日程或勾选状态已变化');
         await this.refresh(formId);
-        await this.refreshAll();
+        if (done) await this.refreshAll();
         return;
       }
-    } catch (error) {
-      hilog.info(DOMAIN, TAG, '卡片事件不是结构化消息：%{public}s', JSON.stringify(error));
+    } catch (_) {
+      hilog.error(DOMAIN, TAG, '卡片日程操作失败，重新读取本地状态');
+      await this.refresh(formId);
+      return;
     }
     if (message.indexOf('refresh') >= 0) await this.refresh(formId);
   }

@@ -1,0 +1,126 @@
+/* V1.5.0 · 标题与设备框复用同一版心。所有图片只做等比缩放。 */
+* { box-sizing: border-box; }
+html, body, h1, p, figure { margin: 0; }
+body {
+  --ink: #201e3b;
+  --sub: #5f5b7c;
+  --accent: #5c4be5;
+  --line: #8a82c1;
+  --sheet: #b7aaf6;
+  --base: #e7e2ff;
+  --wash: #f8f7ff;
+  --start: #fff;
+  --edge: #ffffffbf;
+  font-family: "Noto Sans SC", "MiSans", "Microsoft YaHei", sans-serif;
+  background: var(--base);
+  color: var(--ink);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+.mint {
+  --accent: #007c76;
+  --line: #70a59e;
+  --sub: #4b636c;
+  --sheet: #85dbd1;
+  --base: #d9f4ed;
+  --wash: #f3fbfb;
+}
+.ice {
+  --accent: #265dc6;
+  --sheet: #8ab2fa;
+  --base: #dceaff;
+  --wash: #f5f8ff;
+}
+.dark {
+  --ink: #f8f7ff;
+  --sub: #cecde5;
+  --accent: #b9b0ff;
+  --line: #8c82bb;
+  --sheet: #8062ec;
+  --base: #18172f;
+  --wash: #242248;
+  --start: #121224;
+  --edge: #ccc3ff39;
+}
+.poster {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: radial-gradient(ellipse at 58% 72%,var(--wash),transparent 60%),
+              linear-gradient(156deg,var(--start),var(--wash) 35%,var(--base));
+}
+.paper, .paper i { position: absolute; z-index: -1; pointer-events: none; }
+.paper { inset: 0; }
+.paper i {
+  border-radius: 50%;
+  border: 2px solid var(--edge);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--sheet) 24%, transparent), transparent 66%);
+}
+.paper i:nth-child(1) { right: -55%; top: 13%; width: 70%; height: 47%; transform: rotate(-32deg); }
+.paper i:nth-child(2) { left: -76%; top: 33%; width: 103%; height: 57%; transform: rotate(38deg); }
+.paper i:nth-child(3) { left: -25%; bottom: -37%; width: 175%; height: 65%; transform: rotate(-20deg); }
+header, .brand, .index { display: flex; align-items: center; }
+header { position: absolute; justify-content: space-between; }
+.brand { font-size: 46px; font-weight: 740; gap: 20px; line-height: 1; letter-spacing: 2px; }
+.brand img { width: 62px; height: 62px; border-radius: 16px; }
+.index { color: var(--sub); font: 500 32px/1 "Segoe UI", sans-serif; letter-spacing: 2px; gap: 18px; }
+.index span { width: 72px; height: 2px; background-color: var(--line); }
+h1, p { position: absolute; white-space: nowrap; }
+h1 { font-weight: 820; letter-spacing: -0.035em; }
+em { color: var(--accent); font-style: normal; }
+p { font-weight: 450; color: var(--sub); line-height: 1.5; }
+.frame {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: var(--border);
+  border-radius: var(--radius);
+  background: linear-gradient(135deg,#888692 0%,#373542 13%,#21212b 27%,#454451 56%,#191922 87%,#5b5a66);
+  box-shadow: 0 38px 82px #32266726, 0 10px 24px #19113630, inset 0 0 0 2px #787686, inset 0 0 0 4px #cbc9d2;
+}
+.dark .frame { box-shadow: 0 40px 96px #06051688, 0 8px 24px #0005, inset 0 0 0 2px #757483, inset 0 0 0 4px #aaa8b6; }
+.frame::after {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: calc(var(--radius) - 6px);
+  border: 1px solid #fdfdff4d;
+  pointer-events: none;
+}
+.screen { border-radius: calc(var(--radius) - var(--border)); overflow: hidden; }
+.screen img { display: block; width: 100%; height: auto; }
+.widget { position: absolute; }
+.widget figcaption { display: flex; align-items: baseline; justify-content: space-between; font-weight: 650; }
+.widget span { font: 500 0.78em/1 "Segoe UI", sans-serif; color: var(--sub); }
+.clip { overflow: hidden; position: relative; width: 100%; box-shadow: 0 30px 70px #2c356d1c, 0 6px 18px #2634740c; }
+.clip img { position: absolute; height: auto; display: block; }
+.S .clip, .L .clip { border-radius: 14.2%; }
+.D .clip { border-radius: 6.53% / 14.2%; }
+.L .clip { border-radius: 6.53%; }
+.grid { display: grid; grid-template-columns: repeat(4, 1fr); background: #d6d4e6; }
+.grid img { width: 100%; display: block; }
+.overview { background: linear-gradient(140deg,#fdfdff,#eeebff); }
+.overview > header { position: static; }
+.overview h2 { font-weight: 760; font-size: 64px; letter-spacing: -1px; margin: 0; }
+.overview strong { color: var(--sub); font: 540 36px/1.5 "Segoe UI", sans-serif; }
+.overview .grid { background: none; }
+.grid img { border-radius: 20px; box-shadow: 0 14px 34px #28224416, 0 3px 10px #473b6d0d; }
+.grid figcaption { font-weight: 550; }
+.grid span { color: var(--sub); margin-right: 20px; font: 500 0.88em/1 "Segoe UI", sans-serif; }
+
+/* 手机 */
+.poster { width: 1440px; height: 2560px; }
+header { left: 102px; right: 102px; top: 62px; }
+h1 { left: 94px; top: 151px; font-size: 112px; line-height: 1.17; }
+p { left: 103px; top: 434px; font-size: 39px; }
+.frame { --border: 16px; --radius: 88px; top: 539px; width: 964px; }
+/* 月历在记录标题下收边，等比取景后与其他画面等高。 */
+.month .frame { width: 1000.74px; }
+.widget figcaption { margin: 0 4px 32px; font-size: 44px; }
+.S { width: 373px; left: 106px; top: 688px; }
+.D { width: 811px; right: 106px; top: 688px; }
+.L { width: 811px; left: 315px; top: 1316px; }
+.overview { width: 2160px; height: 2304px; padding: 0 60px; }
+.overview > header { height: 204px; }
+.grid { column-gap: 32px; row-gap: 56px; }
+.grid figcaption { font-size: 32px; padding: 18px 0 0; }

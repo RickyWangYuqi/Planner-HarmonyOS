@@ -60,9 +60,8 @@ export struct CheckInHistoryView {
 
   private summary(item: CheckInItem): string {
     const stats = this.statsOf(item);
-    if (stats.total <= 0) return '尚无打卡周期 · ' + this.frequencyLabel(item);
-    return '累计 ' + stats.total.toString() + ' 期 · 完成 ' + stats.completed.toString() +
-      ' 次 · 完成率 ' + Math.round(stats.rate).toString() + '%';
+    if (stats.total <= 0) return '暂无到期目标 · ' + this.frequencyLabel(item);
+    return '累计完成 ' + stats.completed + ' 次 · 目标 ' + stats.total + ' 次 · 完成率 ' + stats.rate + '%';
   }
 
   private headerStyle(): HdsNavigationTitleBarStyle {
@@ -130,7 +129,7 @@ export struct CheckInHistoryView {
 
   build() {
     HdsNavigation() {
-      ArchiveList({ rows: $rows, palette: this.palette, windowWidth: this.windowWidth, readingPosition: this.readingPosition,
+      ArchiveList({ rows: this.rows, palette: this.palette, windowWidth: this.windowWidth, readingPosition: this.readingPosition,
         motion: this.headerMotion, scrollId: 'checkin-history-scroll', datePrefix: '结束于 ',
         record: (row: ArchiveRow) => { this.record(row); }, empty: () => { this.empty(); } })
     }.width('100%').height('100%').backgroundColor(this.palette.bg)

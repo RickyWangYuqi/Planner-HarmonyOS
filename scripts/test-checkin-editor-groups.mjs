@@ -42,13 +42,20 @@ const chipModifier = builder('groupLabelButton').match(/\.attributeModifier\(([^
 const visible = source.match(/if \((this\.data\.settings\.showGroups)\) \{\s*MaterialSection\([^\n]+this\.groupSectionBody/)[1];
 const cls = source.slice(start, end).replace('@Component', '').replace('export struct CheckInEditor', 'class CheckInEditor')
   .replace(/@(?:Prop|State)\s*(?:@Watch\([^)]*\)\s*)?/g, '') + `
-  getUIContext() { return { animateTo: (options, fn) => { this.animations++; fn(); options.onFinish?.(); }, getPromptAction: () => ({showToast() {}}) }; }
+  getUIContext() { return { getFrameNodeById: () => undefined, getKeyboardAvoidMode: () => 'none', setKeyboardAvoidMode() {},
+    getFocusController: () => ({ clearFocus() {} }), animateTo: (options, fn) => { this.animations++; fn(); options.onFinish?.(); }, getPromptAction: () => ({presentCustomDialog: async (_, controller, options) => { this.stepOptions = options; }, showToast() {}, showDialog: async options => {
+    this.dialogs = (this.dialogs || 0)+1;this.prompt=options;
+    return this.resolvePrompt ? this.resolvePrompt() : {index:this.choice ?? 0};
+  }}) }; }
   colorFromView(group) { return ${chipColor}; }
   modifierFromView(group) { return ${chipModifier}; }
   groupVisibleFromView() { return ${visible}; }
 }\nglobalThis.Editor = CheckInEditor;`;
 const context = vm.createContext({ ...model, ...checkInModel, ...engine, ...checkInEngine,
-  Palette: class {}, Scroller: class {}, Motion: { quick: () => ({}), spring: () => ({}) },
+  promptAction: {DialogController: class { close() {} }},
+  deviceInfo: {apiAvailable: () => false}, BlurStyle: {NONE: 0},
+  DialogAlignment: {Center: 0}, KeyboardAvoidMode: {DEFAULT: 0}, PageKeyboardAvoidMode: {NONE: 'none', OFFSET: 'offset'},
+  Palette: class {}, Scroller: class {}, Materials: {confirmation:(_palette,opts)=>opts, supported:()=>false, sheetColor:()=>'#fff'}, Motion: { quick: () => ({}), spring: () => ({}) },
   EditorMaterialRefresh: { request() {} }, PlanerControlModifier: class { constructor(palette, selected, danger, border, style) { this.selected = selected; this.danger = danger; this.border = border; this.style = style; } },
   BorderStyle: { Solid: 'solid' } });
 vm.runInContext(transpile(cls, 'CheckInEditor.ets'), context);
@@ -71,6 +78,56 @@ function make(data = fresh(), item = new checkInModel.CheckInItem()) {
   return editor;
 }
 const form = make();
+{
+  const rule = make();
+  rule.changeName('晨读'); rule.frequency = 'weekly'; rule.scheduleChanged();
+  assert(!rule.error, '选择频率时不在首次保存前主动报错');
+  rule.save();
+  assert(rule.error.includes('星期') && !rule.saved.length && rule.optionsVisible, '每周未选择星期阻止提交并打开频率设置');
+  rule.closeOptions(); rule.optionsDisappeared();
+  rule.frequency = 'monthly'; rule.scheduleChanged();
+  assert(rule.error.includes('每月日期') && !rule.error.includes('星期'), '切换每月后提示与当前规则一致');
+  rule.monthDays = [29]; rule.scheduleChanged();
+  assert(!rule.error, '选中有效的每月日期即清除过期错误');
+  rule.frequency = 'weekly'; rule.scheduleChanged(); rule.save();
+  rule.closeOptions(); rule.optionsDisappeared();
+  rule.quotaMode = true; rule.scheduleChanged();
+  assert(!rule.error && !rule.saved.length, '改为按次数后未选择星期的错误立即消失且不自动提交');
+  rule.quotaMode = false; rule.scheduleChanged(); rule.save();
+  rule.applyOptions(Object.assign(rule.optionSource.clone(), { weekdays:[2] }), '3', '3');
+  rule.optionsDisappeared();
+  assert(!rule.error, '补选星期后无需再次点击保存才清除提示');
+  rule.error = '保存失败'; rule.progressTargetChanged();
+  assert(rule.error === '保存失败', '外部数据刷新不会清除仍需处理的保存失败');
+}
+{
+  const draft = make();
+  draft.changeName('读书第3章'); draft.changeAutoIncrement(true); draft.pickGroup('学习');
+  draft.openOptions('step');
+  assert(draft.stepOptions.backgroundColor === '#fff' && draft.stepOptions.backgroundBlurStyle === 0 &&
+    !('systemMaterial' in draft.stepOptions), '无系统材质时使用不透明底色');
+  draft.applyOptions(Object.assign(draft.optionSource.clone(), {step:2}), '3', '3');
+  draft.optionsDisappeared(); draft.openOptions('frequency');
+  draft.applyOptions(Object.assign(draft.optionSource.clone(), {
+    frequency:'weekly', quota:4, carryOver:true, quotaPinned:false
+  }), '4', '3');
+  draft.optionsDisappeared();
+  assert(!draft.data.checkIns.length && draft.currentGroup()==='学习' && draft.shortPreview()==='读书第5章',
+    '完成设置仅回填草稿，保留名称、步长和分组，不提前落盘');
+  await draft.save();
+  const saved = draft.data.checkIns[0];
+  assert(draft.saved.length===1 && saved.step===2 && saved.group==='学习' && saved.quota===4 &&
+    saved.carryOver && !saved.quotaPinned && saved.autoIncrement && !draft.data.todayTasks.length,
+    '主保存一次写入按周次数、顺延与置顶、步长和分组，不生成固定日程');
+  const reopen = make(draft.data, saved.clone());
+  assert(reopen.ruleTitle()==='每周 4 次' && reopen.ruleDetails()==='按次数 · 未完成顺延' && reopen.stepSummary()==='步长 +2',
+    '重新编辑已保存的计划，摘要与实际设置一致');
+}
+const repeated = make();
+repeated.name = '连续点击';
+repeated.save(); repeated.save();
+assert(repeated.saved.length === 1 && repeated.data.checkIns.length === 1 &&
+  repeated.data.todayTasks.length === 1, '退场前双击保存只新增一个计划和一条关联日程');
 assert(form.currentGroup() === '' && form.groupVisibleFromView(), '新计划默认未分组，开启分组显示时表单可见');
 assert(form.groups().join(',') === '学习,生活', '读取日程共享分组目录');
 form.pickGroup('学习');
@@ -121,6 +178,14 @@ const progressData = fresh();
 const progressPlan = Object.assign(new checkInModel.CheckInItem(), { id: 'progress-form', name: '看网课第10节', startDate: progressData.currentDate, autoIncrement: true });
 const savedProgressData = engine.reduce(progressData, Object.assign(new model.AppAction('CHECKIN_SAVE'), { checkIn: progressPlan }));
 const progressForm = make(savedProgressData, savedProgressData.checkIns[0].clone());
+const overnight = make(savedProgressData, savedProgressData.checkIns[0].clone());
+overnight.changeProgressEnabled(true); overnight.changeProgress(65);
+overnight.data = engine.reduce(overnight.data, Object.assign(new model.AppAction('ROLLOVER_TO'), { key: '2026-10-28' }));
+overnight.progressTargetChanged(); overnight.save();
+assert(overnight.progressDate === '2026-10-27' && overnight.saved.length === 1 &&
+  overnight.data.checkInRecords.some(r => r.key === '2026-10-27' && r.progress === 65) &&
+  overnight.data.checkInRecords.some(r => r.key === '2026-10-28' && r.progress === null),
+  '跨日后保留手动输入的原周期进度，不写入新一期');
 assert(!progressForm.progressEnabled && progressForm.progressValue === 0 && !progressForm.progressDirty, '未设置进度的编辑表单默认关闭，不产生变更');
 progressForm.changeProgressEnabled(true); progressForm.changeProgress(50); progressForm.save();
 assert(progressForm.data.todayTasks[0].progress === 50 && !progressForm.data.todayTasks[0].completed, '表单主保存把50%同步到当前打卡日程');
@@ -157,7 +222,69 @@ assert(movedFromHome.progressDate === '2026-10-29' && !movedFromHome.data.todayT
   '从首页的今日待办编辑开始日，指定日期随新首期移动并保存进度');
 const changedMode = make(savedProgressData, savedProgressData.checkIns[0].clone());
 changedMode.changeProgressEnabled(true); changedMode.changeProgress(60);
-changedMode.frequency = 'weekly'; changedMode.quotaMode = true; changedMode.progressTargetChanged(); changedMode.save();
+changedMode.frequency = 'weekly'; changedMode.quotaMode = true; changedMode.progressTargetChanged(); await changedMode.save();
+assert(!changedMode.saved.length && changedMode.prompt.message.includes('60%') && !changedMode.ruleChangeHint() &&
+  changedMode.prompt.message.includes('1 条关联日程') && changedMode.dialogs===1 && changedMode.progressValue===60,
+  '表单不常驻变更警告，关联日程与手填进度合并在一次保存确认里，取消后草稿保留');
+changedMode.choice=1;
+await changedMode.save();
 assert(!changedMode.progressDate && !changedMode.error && changedMode.data.checkIns[0].quota === 3 &&
-  !changedMode.data.checkInRecords.length, '改过进度再选按次数，不提交隐藏值也不阻止保存');
+  !changedMode.data.checkInRecords.length, '确认后改按次数且不提交已隐藏的进度');
+{
+  const withoutProgress = make(savedProgressData,savedProgressData.checkIns[0].clone());
+  withoutProgress.frequency='weekly';withoutProgress.quotaMode=true;withoutProgress.progressTargetChanged();
+  await withoutProgress.save();
+  assert(!withoutProgress.saved.length && withoutProgress.dialogs===1 &&
+    withoutProgress.prompt.message.includes('1 条关联日程') && !withoutProgress.prompt.message.includes('进度') &&
+    withoutProgress.data.todayTasks.length===1, '没有进度但会移除日程时也只在保存时确认，取消不丢日程');
+  withoutProgress.choice=1;await withoutProgress.save();
+  assert(withoutProgress.saved.length===1 && !withoutProgress.data.todayTasks.length,
+    '确认后实际移除的日程数与提醒一致');
+  const newQuota=make();newQuota.name='锻炼';newQuota.frequency='weekly';newQuota.quotaMode=true;
+  await newQuota.save();
+  assert(newQuota.saved.length===1 && !newQuota.dialogs && !newQuota.ruleChangeHint(),
+    '新建按次数计划不显示变更提醒，不弹确认');
+  const futureOnly=make(futureComplete.data,futureComplete.data.checkIns[0].clone());
+  futureOnly.frequency='monthly';futureOnly.quotaMode=true;futureOnly.progressTargetChanged();await futureOnly.save();
+  assert(futureOnly.saved.length===1 && !futureOnly.dialogs && !futureOnly.ruleChangeHint(),
+    '没有要移除的日程和未完成进度，切到按次数可直接保存');
+  const editing = () => {
+    const x = make(lowerProgress.data, lowerProgress.data.checkIns[0].clone());
+    x.frequency='weekly';x.quotaMode=true;x.progressTargetChanged();return x;
+  };
+  const paused = editing();
+  await Promise.all([paused.save(),paused.save()]);
+  assert(paused.dialogs===1 && !paused.submitted && !paused.saved.length && paused.prompt.message.includes('25%') &&
+    paused.prompt.message.includes('2026-10-27') && paused.data.todayTasks[0].progress===25,
+    '双击保存只确认一次，取消后原计划和25%进度均保留');
+  paused.choice=1;await paused.save();
+  assert(paused.saved.length===1 && !paused.data.todayTasks.length && !paused.data.checkInRecords.length,
+    '用户确认后才按原业务规则移除不再适用的关联日程及进度');
+  const late = editing();late.choice=1;
+  const pending = late.save();late.aboutToDisappear();await pending;
+  assert(!late.saved.length, '编辑器离开后，延迟的确认不能继续提交');
+  const refreshed = editing();refreshed.choice=1;
+  const pending2=refreshed.save();
+  refreshed.data=engine.reduce(refreshed.data, Object.assign(new model.AppAction('CHECKIN_SAVE'),
+    {checkIn:refreshed.data.checkIns[0].clone(),progress:75}));await pending2;
+  assert(!refreshed.saved.length && refreshed.error.includes('核对') && refreshed.data.todayTasks[0].progress===75,
+    '对话框期间外部写回进度后，旧确认失效');
+  const unavailable=editing();unavailable.resolvePrompt=()=>{throw new Error('系统返回')};await unavailable.save();
+  assert(!unavailable.saved.length && !unavailable.confirmingChange, '系统关闭对话框保留原进度并解除重入保护');
+  const dateOnly=editing();dateOnly.quotaMode=false;dateOnly.weekdays=[3];dateOnly.progressTargetChanged();
+  await dateOnly.save();
+  assert(!dateOnly.saved.length && dateOnly.prompt.message.includes('25%'), '固定星期排除今天也会先提醒用户即将失去进度');
+  dateOnly.weekdays=[2,3];dateOnly.progressTargetChanged();await dateOnly.save();
+  assert(dateOnly.saved.length===1 && dateOnly.dialogs===1 && dateOnly.data.todayTasks[0].progress===25,
+    '改回包含今天的规则，无需额外确认且保留25%');
+  const completed=make(progressReopen.data,progressReopen.data.checkIns[0].clone());
+  completed.frequency='weekly';completed.quotaMode=true;completed.progressTargetChanged();await completed.save();
+  assert(completed.saved.length===1 && !completed.dialogs && completed.data.checkInRecords[0].status==='completed',
+    '已完成快照不会被移除，无需额外确认');
+  const counted=engine.reduce(paused.data,Object.assign(new model.AppAction('CHECKIN_QUOTA_ADD'),
+    {id:paused.data.checkIns[0].id,key:paused.data.currentDate}));
+  const convert=make(counted,counted.checkIns[0].clone());
+  convert.frequency='daily';convert.quotaMode=false;convert.progressTargetChanged();
+  assert(convert.ruleChangeHint().includes('明天起'),'当日已有次数时解释切回固定模式的生效时间');
+}
 console.log(`\n打卡分组与进度表单回归：${passed} 项断言通过。`);

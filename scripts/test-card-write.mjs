@@ -20,8 +20,13 @@ if (!ts) throw new Error('请设置 TYPESCRIPT_PATH 指向现有 TypeScript 模�
 const files = new Map();
 const descriptors = new Map();
 let nextDescriptor = 1;
+let held = false;
+let waiting = 0;
+const waiters = [];
+let locks = 0;
+let failLock = false;
 const fileIo = {
-  OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
+  OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4, READ_WRITE: 8 },
   accessSync: name => files.has(name),
   readTextSync: name => {
     if (!files.has(name)) throw new Error('模拟文件不存在');
@@ -29,7 +34,15 @@ const fileIo = {
   },
   access: async name => files.has(name),
   open: async name => {
-    const file = { fd: nextDescriptor++ };
+    const file = { fd: nextDescriptor++,
+      async lock(exclusive) {
+        if (failLock) throw new Error('模拟加锁失败');
+        if (!exclusive || name !== context.filesDir + '/data.json.lock') throw new Error('锁文件或模式错误');
+        if (held) { waiting++; await new Promise(resolve => waiters.push(resolve)); }
+        held = true; locks++;
+      },
+      unlock() { if (waiters.length) waiters.shift()(); else held = false; }
+    };
     files.set(name, '');
     descriptors.set(file.fd, name);
     return file;
@@ -84,6 +97,7 @@ function assert(condition, message) {
 function task(id, text, completed) {
   const item = new Task();
   item.id = id;
+  item.createdAt = '2026-01-01T01:02:03.000Z';
   item.text = text;
   item.completed = completed;
   return item;
@@ -193,4 +207,136 @@ files.set(dataPath, JSON.stringify(previewed)); realView = CardSnapshot.load(con
 assert(realView.history.some(entry => entry.date === previewed.lastRolloverDate && entry.tasks.some(item => item.id === 'real-done')), '应用停在未来日期时卡片仍能处理真实午夜归档');
 await CardWriter.completeFuture(context, 'later');
 assert(readFileState().history.some(entry => entry.date === todayKey() && entry.tasks.some(item => item.id === 'later')), '卡片从预览存储完成未来计划仍按真实今天写入历史');
+assert(readFileState().currentDate === select.key, '卡片写回不重置主应用预览日期');
+const { PlanerStorage } = load('services/PlanerStorage');
+const pair = () => seed([task('a','日程甲',false), task('b','日程乙',false)]);
+const toggle = (data,id) => reduce(data, Object.assign(new AppAction('TOGGLE_TODAY'), { id }));
+const completedIds = () => readFileState().todayTasks.filter(t=>t.completed).map(t=>t.id).join(',');
+const app = new PlanerStorage();
+pair();
+const loaded = await app.load(context);
+const local = toggle(loaded,'a');
+await CardWriter.toggleToday(context,'b');
+const merged = await app.save(context, local);
+assert(completedIds()==='a,b' && merged?.todayTasks.every(t=>t.completed), '旧内存保存合并另一条卡片勾选并返回最新快照');
+assert(JSON.parse(files.get(dataPath+'.bak')).todayTasks[1].completed, '交错写入的备份保留卡片版本');
+pair();
+await Promise.all([CardWriter.toggleToday(context,'a'), CardWriter.toggleToday(context,'b')]);
+assert(completedIds()==='a,b' && !held, '并发卡片勾选从最新文件依次执行');
+pair();
+const appFirst = toggle(await app.load(context),'a');
+await Promise.all([app.save(context, appFirst), CardWriter.toggleToday(context,'b')]);
+assert(completedIds()==='a,b', '主应用先提交时，卡片读写不会覆盖主应用更改');
+// 两份独立的模块缓存模拟两个运行时，只共享内存文件系统及其阻塞文件锁。
+modules.clear();
+const OtherWriter = load('services/CardWriter').CardWriter;
+for (const cardFirst of [true, false]) {
+  pair();
+  const appChange = toggle(await app.load(context),'a');
+  const before = waiting;
+  const writeApp = () => app.save(context, appChange);
+  const writeCard = () => OtherWriter.toggleToday(context,'b');
+  await Promise.all(cardFirst ? [writeCard(), writeApp()] : [writeApp(), writeCard()]);
+  assert(waiting > before && !held && !waiters.length && completedIds() === 'a,b',
+    '独立模块队列跨锁等待后保留两端更改，先写入的是' + (cardFirst ? '卡片' : '应用'));
+}
+const { CheckInItem } = load('model/CheckInModel');
+const plan = Object.assign(new CheckInItem(), { id: 'reading', name:'阅读', startDate: todayKey() });
+const withPlan = reduce(pair(), Object.assign(new AppAction('CHECKIN_SAVE'), { checkIn: plan }));
+files.set(dataPath, JSON.stringify(withPlan));
+const linkId = withPlan.todayTasks.find(t => t.checkInId === plan.id).id;
+const pendingApp = toggle(await app.load(context),'a');
+await OtherWriter.toggleToday(context,linkId);
+const both = await Promise.all([app.save(context, pendingApp), app.save(context, toggle(pendingApp,'b'))]);
+assert(both[1]?.checkInRecords[0].status === 'completed' && readFileState().todayTasks.every(t => t.completed) &&
+  readFileState().checkInRecords[0].completedAt === readFileState().todayTasks.find(t => t.id === linkId).completedAt,
+  '连续排队的两次本地保存重放卡片打卡，保持日程、记录与完成时间一致');
+pair();
+const same = toggle(await app.load(context),'a');
+await OtherWriter.toggleToday(context,'a');
+const storedSame = files.get(dataPath);
+assert(await rejected(app.save(context,same)) && files.get(dataPath) === storedSame, '同一日程冲突时不自动二次切换');
+pair();
+const original = await app.load(context);
+await OtherWriter.toggleToday(context,'b');
+assert(await rejected(app.save(context,toggle(original,'a'),'',false)), '备份整份替换不自动重放外部勾选');
+const tomorrow = reduce(original,Object.assign(new AppAction('SELECT_DATE'),{key:addDays(todayKey(),1)}));
+assert(await rejected(app.save(context,tomorrow)) && completedIds() === 'b', '预览跨视图时不自动合并');
+const renamed = readFileState(); renamed.todayTasks[1].text = '同时改名';
+files.set(dataPath,JSON.stringify(renamed));
+assert(await rejected(app.save(context,toggle(original,'a'))) && readFileState().todayTasks[1].text === '同时改名',
+  '外部勾选附带改名时不覆盖正文');
+const options = original.clone(); options.settings.autoNumber = !original.settings.autoNumber;
+files.set(dataPath,JSON.stringify(options));
+assert(await rejected(app.save(context,toggle(original,'a'))), '外部只改设置也提示冲突');
+files.clear();
+const virgin = new PlanerStorage(); const blank = await virgin.load(context);
+files.set(dataPath,JSON.stringify(original));
+assert(await rejected(virgin.save(context,blank)) && readFileState().todayTasks.length===2, '首次空加载后出现的外部文件不能被覆盖');
+pair();
+const stale = toggle(await app.load(context),'a');
+const other = readFileState();
+other.todayTasks[0].text='外部更新';
+const changed = JSON.stringify(other);
+files.set(dataPath, changed);
+async function rejected(operation) { try { await operation; return false; } catch { return true; } }
+assert(await rejected(app.save(context, stale)) && files.get(dataPath)===changed && app.conflictRaw===changed,
+  '无法证明安全的外部修改保留原文件并返回冲突');
+other.todayTasks[1].text='对话框期间再次修改';
+const newer = JSON.stringify(other);
+files.set(dataPath,newer);
+assert(await rejected(app.save(context, stale, changed)) && files.get(dataPath)===newer,
+  '确认后文件再次变化，旧确认无效');
+await app.save(context,stale,newer);
+assert(completedIds()==='a' && files.get(dataPath+'.bak')===newer, '仅对确认的具体版本执行替换，备份保留该版本');
+const bad = JSON.stringify({ version:1, todayTasks:stale.todayTasks });
+files.set(dataPath, bad);
+await rejected(CardWriter.toggleToday(context,'a'));
+assert(await rejected(app.save(context,stale)) && files.get(dataPath)===bad && !app.conflictRaw,
+  '无效外部文件不能被卡片或主应用覆盖，也不能提示强制替换');
+pair();
+failLock=true;
+assert(await rejected(CardWriter.toggleToday(context,'a')) && !completedIds(), '锁失败时不降级为无锁写入');
+failLock=false;
+assert(await CardWriter.toggleToday(context,'a') && locks>0 && !held && !descriptors.size, '失败不堵塞下次写入，锁与描述符均释放');
+// 执行卡片提供方接收方法，只替换系统刷新和日志。
+const providerPath = path.join(project,'entry/src/main/ets/entryformability/EntryFormAbility.ets');
+const provider = readFileSync(providerPath,'utf8');
+const begin = provider.indexOf('  private async handleEvent(');
+const end = provider.indexOf('\n  }',begin);
+if (begin < 0 || end < 0) throw new Error('缺少卡片消息入口');
+const messages = [], refreshed = [];
+const receiveContext = { CardWriter, DOMAIN: 0, TAG: '', hilog: {
+  info(){}, warn(_d,_t,message){messages.push(message);}, error(_d,_t,message){messages.push(message);}
+} };
+const harness = 'class Provider {\n' + provider.slice(begin,end + 4) + '\n}\nglobalThis.provider = new Provider()';
+vm.runInNewContext(ts.transpileModule(harness,{compilerOptions:{target:ts.ScriptTarget.ES2021}}).outputText,receiveContext);
+const service = receiveContext.provider;
+service.context = context;
+service.refresh = async id => refreshed.push(id);
+service.refreshAll = async () => refreshed.push('all');
+const event = body => service.handleEvent('card',typeof body === 'string' ? body : JSON.stringify(body));
+pair();
+const tap = { action:'toggle', id:'a', expectedMark:'0' };
+await Promise.all([event({params:tap}),event(tap)]);
+assert(completedIds() === 'a' && refreshed[0] === 'card' && refreshed.includes('all'),
+  '同一未完成画面重复发出的扁平和嵌套消息只勾选一次');
+await event({...tap,expectedMark:'1'});
+assert(!completedIds(), '看到已完成状态后仍可再次点击撤销');
+await event('refresh');
+assert(refreshed.at(-1) === 'card', '兼容非结构化刷新');
+await event('损坏');
+assert(messages.at(-1).includes('解析'), '坏消息归类为解析错误');
+failLock = true;
+await event(tap);
+assert(messages.at(-1).includes('日程操作失败') && !completedIds() && refreshed.at(-1) === 'card', '写入失败时正确归类并回读本卡');
+failLock = false;
+files.set(dataPath, JSON.stringify(retained));
+const complete = { action:'completeFuture', id:'keep', expectedMark:'0', expectedRetention:'1' };
+await event({...complete, expectedRetention:'0'});
+assert(!readFileState().futureTasks[0].completed, '未来日程保留策略发生变化时拒绝旧卡片操作');
+await Promise.all([event(complete), event(complete)]);
+assert(readFileState().futureTasks[0].completed, '保留模式未来日程重复消息只切换一次');
+await event({action:'completeFuture', id:'keep'});
+assert(!readFileState().futureTasks[0].completed && !descriptors.size, '仍兼容旧卡片无状态字段的消息');
 console.log(`\n卡片写回：${passed} 项通过`);

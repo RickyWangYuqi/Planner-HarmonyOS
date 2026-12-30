@@ -10,6 +10,7 @@ export struct SheetMaterialSurface {
   @BuilderParam content: () => void;
   @Prop palette: Palette = new Palette();
   @Prop radius: number = 24;
+  @Prop fitContent: boolean = false;
   @State private surfaceHeight: number = 1;
 
   private titleOptions(): NavigationTitleOptions {
@@ -46,7 +47,7 @@ export struct SheetMaterialSurface {
         }.width('100%').height(this.surfaceHeight).position({ x: 0, y: 0 })
           .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
         this.content()
-      }.width('100%').height('100%')
+      }.width('100%').height(this.fitContent ? undefined : '100%')
         .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
           const height = Number(size.height);
           if (height > 0 && Math.abs(height - this.surfaceHeight) > 0.1) this.surfaceHeight = height;

@@ -141,7 +141,7 @@ const TouchType = { Down: 0, Up: 1, Move: 2, Cancel: 3 };
 let animationCalls = 0;
 let fullUiSupported = true;
 const editorContext = vm.createContext({
-  AppAction, AppData, Task, addDays, TouchType,
+  AppAction, AppData, Task, addDays, TouchType, Materials: {confirmation: (_,options)=>options},
   canIUse: capability => capability === 'SystemCapability.ArkUI.ArkUI.Full' && fullUiSupported,
   Palette: class {},
   Scroller: class {
@@ -169,6 +169,9 @@ const editorContext = vm.createContext({
 });
 vm.runInContext(transpile(feedbackSource + editorClass, editorPath), editorContext, { filename: editorPath });
 const Editor = editorContext.Editor;
+const guardSource = readFileSync(path.join(project, 'entry/src/main/ets/components/DraftGuard.ets'),'utf8')
+  .replace(/^import .*$/gm,'').replace('export class DraftGuard','class DraftGuard');
+vm.runInContext(transpile(guardSource + '\nglobalThis.Guard=DraftGuard;', 'DraftGuard.ts'),editorContext);
 let passed = 0;
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -226,7 +229,82 @@ function editing(group = '原分组', settings = true) {
   return createEditor(data, { mode: 'edit', task: data.todayTasks[0] });
 }
 
+assert(/@State\s+private progressDirty: boolean/.test(editorSource), '进度已改标志须可观察，首次点100%时刷新保存按钮');
+{
+  const data=addTask(initialData(), '未来进度', null, 'future');
+  data.futureTasks[0].progress=50;
+  const {editor}=createEditor(data,{section:'future',task:data.futureTasks[0],mode:'edit'});
+  assert(editor.submitLabel()==='保存','未完成时默认保存');
+  editor.progressDirty=true;editor.progressValue=100;
+  assert(editor.submitLabel()==='完成并归档','直接调至100%时显示将要归档');
+  editor.data.settings.retainCompletedFutureUntilDue=true;
+  assert(editor.submitLabel()==='保存','保留至截止日时不会误提示归档');
+}
+console.log('日程按入口分区保存，跨区拖动独立确认日期');
+{
+  const {editor, actions, closes}=createEditor(initialData(),{section:'future'});
+  editor.content='明天下午 3 点取件';
+  inputGroup(editor,'家务');
+  assert(editor.title()==='添加未来日程' && editor.hasDates() && editor.calendarShown &&
+    editor.submitLabel()==='选择截止日期' && !actions.length,'从未来入口添加须先选截止日期');
+  editor.selectCalendarDate('2026-10-18');
+  assert(!editor.calendarShown && editor.submitLabel()==='添加','选好截止日期后直接添加');
+  editor.submitFromView();editor.submitFromView();
+  assert(actions.length===1 && closes()===1 && !editor.data.todayTasks.length &&
+    editor.data.futureTasks[0].group==='家务' && editor.data.futureTasks[0].dueDate==='2026-10-18',
+    '只写入未来列表，表单连点不重复添加');
+}
+{
+  const {editor,actions}=editing();
+  const id=editor.task.id;
+  editor.content='周末聚餐';editor.progressDirty=true;editor.progressValue=40;editor.progressEnabled=true;
+  assert(editor.title()==='编辑当日日程' && !editor.hasDates() && editor.submitLabel()==='保存' && !actions.length,
+    '当日编辑只修改内容、分组或进度');
+  editor.submit();
+  const task=editor.data.todayTasks[0];
+  assert(actions.length===1 && actions[0].type==='EDIT_TASK' && task.id===id && task.progress===40 &&
+    task.text==='周末聚餐' && !editor.data.futureTasks.length,'普通保存不会触发跨区');
+  const options={mode:'move',section:'future',task,targetIndex:0,targetGroup:'原分组'};
+  const canceled=createEditor(editor.data,options);
+  assert(canceled.editor.dueDate==='2026-10-16' && canceled.editor.submitLabel()==='确认移动','首次拖入未来默认明天');
+  canceled.editor.cancelEditing();
+  assert(canceled.closes()===1 && !canceled.actions.length && editor.data.todayTasks[0]===task,'取消移动保留原项');
+  const moved=createEditor(editor.data,options);
+  moved.editor.dueDate='2026-10-17';
+  moved.editor.submitFromView();moved.editor.submitFromView();
+  const plan=moved.editor.data.futureTasks[0];
+  assert(moved.actions.length===1 && moved.actions[0].type==='MOVE_TASK' && !moved.editor.data.todayTasks.length &&
+    plan.id===id && plan.text==='周末聚餐' && plan.group==='原分组' && plan.progress===40 &&
+    plan.dueDate==='2026-10-17','确认移动保留正文、分组与进度且只提交一次');
+  const returned=reduce(moved.editor.data,Object.assign(new AppAction('MOVE_TASK'),{id,to:'today',toIndex:0}));
+  const again=createEditor(returned,{...options,task:returned.todayTasks[0]}).editor;
+  assert(!returned.futureTasks.length && returned.todayTasks[0].progress===40 &&
+    again.dueDate==='2026-10-17','拖回当日再拖入未来沿用仍然有效的原截止日');
+  const back=createEditor(returned,{mode:'edit',task:returned.todayTasks[0]}).editor;
+  back.content='改在当日办理';
+  back.submit();
+  assert(!back.hasDates() && back.data.todayTasks[0].dueDate==='2026-10-17',
+    '当日编辑隐藏日期，不覆盖原区间');
+}
 console.log('1) 未局部确认的新组名随主添加保存');
+{
+  const { editor, actions, closes } = createEditor();
+  editor.content = '快速保存';
+  editor.submit();
+  editor.submit();
+  assert(actions.length === 1 && editor.data.todayTasks.length === 1 && closes() === 1, '退场前重复触发添加只生成一条日程');
+}
+{
+  const { editor, actions, closes } = createEditor();
+  editor.content = '保留草稿';
+  const submit = editor.onAction;
+  editor.onAction = () => '日期已变化';
+  editor.submit();
+  assert(!closes() && editor.content === '保留草稿', '宿主拒绝提交时保留草稿');
+  editor.onAction = submit;
+  editor.submit();
+  assert(actions.length === 1 && closes() === 1, '宿主拒绝后可重新提交');
+}
 {
   const { editor, actions, closes } = createEditor();
   editor.content = '  直接提交  ';
@@ -465,19 +543,64 @@ console.log('13) 底部取消与标题关闭立即清理，不等待组件销毁
   assert(actions.length === 0 && closes() === 1, '标题关闭没有数据动作或重复关闭');
 }
 
+{
+  const guard=new editorContext.Guard();
+  const {editor,closes}=createEditor(initialData(),{draftGuard:guard,section:'future'});
+  let resolve,asked=0;
+  const ui=editor.getUIContext();
+  editor.getUIContext=()=>({...ui, getPromptAction:()=>({ showDialog:options=>{
+    asked++;
+    assert(options.buttons[0].text==='继续编辑' && options.buttons[1].text==='放弃修改','默认选择继续编辑');
+    return new Promise(done=>{resolve=done;});
+  }})});
+  editor.content='明天下午 3 点复诊';
+  assert(editor.submitLabel()==='选择截止日期', '未来日程标题直接说明下一步');
+  editor.cancelEditing();editor.cancelEditing();
+  assert(asked===1 && !closes(),'连按退出只弹一次，未确认不离开');
+  resolve({index:0}); await new Promise(done=>setImmediate(done));
+  assert(!closes() && editor.content.includes('复诊'),'继续编辑保留输入');
+  editor.pickDue(editor.minDate());
+  assert(editor.submitLabel()==='添加','有效截止日恢复添加动作');
+  const exit=guard.request(editor.getUIContext(),editor.palette,editor.onClose);
+  resolve({index:1});await exit;
+  assert(closes()===1,'确认放弃仅离开一次');
+  const late=guard.request(editor.getUIContext(),editor.palette,editor.onClose);
+  editor.aboutToDisappear();resolve({index:1});await late;
+  assert(closes()===1,'上一张表单的迟到确认不会关闭新表单');
+  const pristine=createEditor(initialData(),{draftGuard:guard});
+  pristine.editor.openGroupForm();
+  pristine.editor.content='  ';
+  pristine.editor.cancelEditing();
+  assert(pristine.closes()===1, '空白输入或只展开选项可直接离开');
+  pristine.editor.aboutToDisappear();
+}
 console.log('14) 删除已有分组与草稿均停止摇摆，不重复删除');
 {
   const data = addTask(addTask(initialData(), '当日组内日程', '工作'), '未来组内日程', '工作', 'future');
   const { editor, actions } = createEditor(data);
   editor.longPressGroupFromView('工作');
+  const hint = editor.groupDeleteHint(editor.deleteMode);
+  assert(hint.includes('确认删除') && hint.includes('再点标签退出'), '已保存分组可退出删除模式，删除要确认');
   const queuedCallback = timers.scheduled.get(editor.deleteShakeTimer).callback;
-  editor.removeGroup('工作');
+  let resolveDialog, dialog, count=0;
+  const ui=editor.getUIContext();
+  editor.getUIContext=()=>({...ui,getPromptAction:()=>({showDialog:options=>{
+    count++;dialog=options;return new Promise(resolve=>{resolveDialog=resolve;});
+  }})});
+  let removal=editor.confirmRemoveGroup('工作');
+  await editor.confirmRemoveGroup('工作');
+  assert(count===1 && !actions.length && dialog.title.includes('工作') &&
+    ['当日和未来','打卡计划','立即生效','取消编辑'].every(t=>dialog.message.includes(t)), '删除提示覆盖影响范围且双点只打开一个确认框');
+  resolveDialog({index:0}); await removal;
+  assert(!actions.length && editor.data.groups.includes('工作'), '取消确认保留原有分组');
+  removal=editor.confirmRemoveGroup('工作');
+  resolveDialog({index:1}); await removal;
   timers.advance(1440);
   queuedCallback();
   assert(timers.scheduled.size === 0 && editor.deleteShakeAngle === 0 && editor.deleteMode === '',
     '移除已有分组清理定时器，迟到的回调也不能重启');
-  assert(actions.length === 2 && actions.every(action => action.type === 'DELETE_GROUP') &&
-    actions[0].section === 'today' && actions[1].section === 'future', '已有分组仅按既有规则对两分区各删除一次');
+  assert(actions.length === 1 && actions[0].type === 'DELETE_GROUP' && actions[0].section === 'both',
+    '单次确认只派发一次整体删除，避免中间状态被持久化');
   assert(editor.data.todayTasks.length === 1 && editor.data.futureTasks.length === 1 &&
     editor.data.todayTasks[0].group === null && editor.data.futureTasks[0].group === null,
     '删除分组保留两区任务并移入未分组');
@@ -487,7 +610,9 @@ console.log('14) 删除已有分组与草稿均停止摇摆，不重复删除');
   inputGroup(editor, '草稿组');
   editor.createGroup();
   editor.longPressGroupFromView('草稿组');
-  editor.removeGroup('草稿组');
+  const hint = editor.groupDeleteHint(editor.deleteMode);
+  assert(hint.includes('只移除本次新建') && !hint.includes('无法撤回'), '删除未保存标签不误报已有日程会受影响');
+  await editor.confirmRemoveGroup('草稿组');
   timers.advance(1440);
   assert(timers.scheduled.size === 0 && editor.deleteShakeAngle === 0 && !editor.draftGroups.includes('草稿组'),
     '删除草稿标签停止摇摆并移除本次草稿');
@@ -859,6 +984,17 @@ console.log('28) 日期按钮始终读取当前日期，避免 Builder 捕获初
   editor.selectDateField('due'); editor.selectCalendarDate('2026-10-23');
   assert(editor.dateLabelFromView('due') === '2026-10-23' && editor.dateLabelFromView('start') === task.startDate,
     '编辑时改选截止不残留初始参数，也不改变起始');
+  editor.aboutToDisappear();
+}
+{
+  const data = initialData();
+  data.settings.retainCompletedFutureUntilDue = true;
+  const task = Object.assign(new Task(), { id: 'retained', text: '已完成', completed: true, dueDate: data.currentDate });
+  data.futureTasks.push(task);
+  const { editor, actions } = createEditor(data, { section: 'future', mode: 'edit', task });
+  editor.content = '截止日修改标题';
+  editor.submit();
+  assert(actions.length === 1 && actions[0].dueDate === task.dueDate, '保留期最后一天编辑标题无需延后截止日期');
   editor.aboutToDisappear();
 }
 

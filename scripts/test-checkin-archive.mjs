@@ -116,9 +116,9 @@ live.rebuild();
 assert(live.rows.length === 0, '继续清空后同一页面进入空状态');
 assert(page.rows.filter(row => row.first).map(row => row.date).join(',') === '2026-11-02,2026-11-01', '日期分组去重并按结束日倒序');
 assert(page.rows.filter(row => row.date === '2026-11-01').map(row => row.plan.id).join(',') === 'c,a', '同一天结束的计划归入同一分组');
-assert(page.summary(ended[2]).includes('累计 12 期') && page.summary(ended[2]).includes('完成 1 次') && page.summary(ended[2]).includes('完成率 8%'), '卡片摘要按该计划自己的历史统计计算，结束后的日期不计入应打周期');
+assert(page.summary(ended[2]).includes('目标 12 次') && page.summary(ended[2]).includes('完成 1 次') && page.summary(ended[2]).includes('完成率 8.3%'), '卡片摘要按该计划自己的历史统计计算，结束后的日期不计入应打周期');
 const noRecordPlan = ended.find(value => value.id === 'b');
-assert(page.summary(noRecordPlan).includes('尚无打卡周期') && page.summary(noRecordPlan).includes('每天'), '没有记录的已结束计划显示频率而不是 0% 假统计');
+assert(page.summary(noRecordPlan).includes('暂无到期目标') && page.summary(noRecordPlan).includes('每天'), '没有记录的已结束计划显示频率而不是 0% 假统计');
 assert(page.frequencyLabel(item({ frequency: 'weekly', weekdays: [1, 3] })) === '每周一、三' && page.frequencyLabel(item({ frequency: 'monthly', monthDays: [1, 15] })) === '每月 1、15 日', '星期与每月日期文案沿用打卡页规则');
 const preciseData = new model.AppData();
 preciseData.currentDate = preciseData.lastRolloverDate = '2026-11-08';
@@ -126,7 +126,7 @@ preciseData.checkIns = [item({ id: 'p', startDate: '2026-10-20', endedDate: '202
 preciseData.checkInRecords = [record('p', '2026-10-20', 'completed'), record('p', '2026-10-21', 'ready')];
 const precise = new Page();
 precise.data = preciseData;
-assert(precise.summary(preciseData.checkIns[0]) === '累计 1 期 · 完成 1 次 · 完成率 100%', '历史摘要保留已完成记录，并排除暂停当日尚未完成的周期');
+assert(precise.summary(preciseData.checkIns[0]) === '累计完成 1 次 · 目标 1 次 · 完成率 100%', '历史摘要保留已完成记录，并排除暂停当日尚未完成的周期');
 
 console.log('2) 页面结构与材质入口');
 assert(pageSource.includes("Text('历史打卡')") && pageSource.includes("id('checkin-history-title')"), '固定标题为历史打卡');

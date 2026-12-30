@@ -1,6 +1,7 @@
 import { CheckInItem, CheckInRecord } from './CheckInModel';
+import { ProgressState, copyProgress } from './CompletionProgress';
 // 与桌面版一致的数据结构；保留桌面窗口字段，以便数据版本兼容。
-export class Task {
+export class Task implements ProgressState {
   id: string = '';
   text: string = '';
   createdAt: string = '';
@@ -12,6 +13,7 @@ export class Task {
   completed: boolean = false;
   completedAt: string | null = null;
   progress: number | null = null;
+  progressBeforeCompletion?: number | null;
   plannedDate: string | null = null;
   archivedAt: string | null = null;
   checkInId: string = '';
@@ -33,8 +35,7 @@ export class Task {
     task.completedDate = typeof source.completedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(source.completedDate) ? source.completedDate : null;
     task.completed = source.completed === true;
     task.completedAt = source.completedAt || null;
-    task.progress = typeof source.progress === 'number' && Number.isFinite(source.progress)
-      ? Math.max(0, Math.min(100, Math.round(source.progress))) : null;
+    copyProgress(source, task);
     task.plannedDate = source.plannedDate || null;
     task.archivedAt = source.archivedAt || null;
     task.checkInId = typeof source.checkInId === 'string' ? source.checkInId : '';

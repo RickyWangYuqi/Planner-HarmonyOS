@@ -11,6 +11,8 @@ export default class TaskPreviewAbility extends UIAbility {
   }
 
   onWindowStageCreate(stage: window.WindowStage): void {
-    stage.loadContent('pages/ReceivedTask');
+    stage.loadContent('pages/ReceivedTask', (error): void => {
+      if (error.code) console.error('加载日程预览页失败，错误码 ' + error.code);
+    });
   }
 }

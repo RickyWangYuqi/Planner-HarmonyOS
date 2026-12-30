@@ -21,6 +21,7 @@ export struct PlanerIcon {
       case 'back':
       case 'left':
       case 'right':
+      case 'tune':
       case 'move':
       case 'restore':
       case 'check':
@@ -39,6 +40,7 @@ export struct PlanerIcon {
     switch (this.icon) {
       case 'home': return this.filled ? $r('app.media.house_fill') : $r('app.media.house');
       case 'settings': return this.filled ? $r('app.media.gearshape_fill') : $r('app.media.gearshape');
+      case 'more': return $r('app.media.ellipsis_horizontal');
       case 'calendar': return this.filled ? $r('app.media.calendar_fill') : $r('app.media.calendar');
       case 'edit': return this.filled ? $r('app.media.square_and_pencil_fill') : $r('app.media.square_and_pencil');
       case 'trash': return this.filled ? $r('app.media.trash_fill') : $r('app.media.trash');
@@ -58,6 +60,7 @@ export struct PlanerIcon {
       case 'back':
       case 'left': return $r('sys.symbol.chevron_left');
       case 'right': return $r('sys.symbol.chevron_right');
+      case 'tune': return $r('sys.symbol.slider_horizontal_2');
       case 'move': return $r('sys.symbol.arrow_left_arrow_right');
       case 'restore': return $r('sys.symbol.arrow_counterclockwise');
       case 'check': return $r('sys.symbol.checkmark');

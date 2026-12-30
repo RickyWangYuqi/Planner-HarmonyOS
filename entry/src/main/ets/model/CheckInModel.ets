@@ -1,3 +1,5 @@
+import { ProgressState, copyProgress } from './CompletionProgress';
+
 // 打卡条目与周期快照独立存储，编辑计划不回写已经生成的历史。
 export type CheckInFrequency = 'daily' | 'weekly' | 'monthly';
 export type CheckInStatus = 'pending' | 'ready' | 'completed' | 'skipped';
@@ -140,12 +142,13 @@ export class CheckInItem {
   }
 }
 
-export class CheckInRecord {
+export class CheckInRecord implements ProgressState {
   itemId: string = '';
   key: string = '';
   status: CheckInStatus = 'pending';
   // 进度属于单个周期，不作为后续周期的默认值。
   progress: number | null = null;
+  progressBeforeCompletion?: number | null;
   name: string = '';
   group: string = '';
   nameVersion: number = 1;
@@ -174,8 +177,7 @@ export class CheckInRecord {
     record.itemId = typeof value.itemId === 'string' ? value.itemId : '';
     record.key = typeof value.key === 'string' ? value.key : '';
     record.status = value.status === 'skipped' ? 'ready' : (['ready', 'completed'].includes(value.status) ? value.status : 'pending');
-    record.progress = typeof value.progress === 'number' && Number.isFinite(value.progress)
-      ? Math.max(0, Math.min(100, Math.round(value.progress))) : null;
+    copyProgress(value, record);
     record.name = typeof value.name === 'string' ? value.name : '';
     record.group = typeof value.group === 'string' ? value.group.trim() : '';
     record.nameVersion = typeof value.nameVersion === 'number' ? value.nameVersion : 0;
@@ -236,7 +238,19 @@ export class CheckInQuotaWindow {
   entries: CheckInRecord[] = [];
 }
 
+// 首页按当前清单汇总。按次数计划没有每日应完成数，不进入固定日期的分母。
+export class CheckInTodayStats {
+  fixedDue: number = 0;
+  fixedDone: number = 0;
+  quotaPlans: number = 0;
+  quotaEntries: number = 0;
+}
+
 export class CheckInStats {
+  // 仅用于展示，不写入 AppData。混合规则拆分已完成次数，漏打日期按升序供月历跨月定位。
+  fixedTotal: number = 0;
+  quotaCompleted: number = 0;
+  missedDates: string[] = [];
   completed: number = 0;
   total: number = 0;
   rate: number = 0;

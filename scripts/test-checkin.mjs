@@ -31,7 +31,7 @@ function load(name) {
 const { AppData, AppAction, Task, HistoryEntry } = load('PlanerModel');
 const { CheckInItem, CheckInRecord } = load('CheckInModel');
 const { reduce, normalizeData, taskDelayText } = load('PlanerEngine');
-const { validateCheckIn, validateCheckInAction, parseCheckInName, formatCheckInName, nextCheckInName, isCheckInDate, checkInStats, checkInTimeline, previewCheckInRecord, checkInFutureTimeline, checkInEditableRecord, previewCheckInRestore, quotaStatus, checkInQuotaTimeline, checkInQuotaStats } = load('CheckInEngine');
+const { validateCheckIn, validateCheckInAction, parseCheckInName, formatCheckInName, nextCheckInName, isCheckInDate, checkInStats, checkInTimeline, previewCheckInRecord, checkInFutureTimeline, checkInEditableRecord, previewCheckInRestore, quotaStatus, checkInQuotaTimeline, checkInQuotaStats, removedCheckInProgress, removedQuotaSwitchTasks } = load('CheckInEngine');
 let passed = 0;
 function assert(condition, message) { if (!condition) throw new Error(message); passed++; console.log('  ✓ ' + message); }
 function fresh(date = '2026-08-24') { const data = new AppData(); data.currentDate = date; data.lastRolloverDate = date; return data; }
@@ -409,6 +409,48 @@ completedFrequency = save(completedFrequency, item({ ...completedFrequency.check
 assert(previewCheckInRecord(completedFrequency, 'word', '2026-08-26').name === '看网课第11节' && record(completedFrequency, '2026-08-24').status === 'completed', '开始日期前移但已完成今日仍有效时，不回退下一期编号');
 
 console.log('14) 周期进度、编辑完成状态与日程同步');
+{
+  let ordered = save(save(fresh(), item(), 25), item({ id: 'other', name: '散步' }));
+  const ids = ordered.todayTasks.map(t => t.id);
+  const first = task(ordered, '2026-08-24').id;
+  ordered.todayAnchorId = first;
+  ordered = run(ordered, 'CHECKIN_COMPLETE', { id: 'word', key: '2026-08-24' });
+  ordered = run(ordered, 'CHECKIN_UNDO', { id: 'word', key: '2026-08-24' });
+  assert(ids.length === 2 && ids[0] === first && ordered.todayTasks.map(t => t.id).join() === ids.join(),
+    '从打卡页撤销时当日关联项仍在原位，后续日程不前移');
+  assert(ordered.todayAnchorId === first && !ordered.todayTasks[0].completed && ordered.todayTasks[0].progress === 25 && record(ordered, '2026-08-24').progress === 25,
+    '撤销重建关联项保留原定位并回到25%');
+}
+{
+  const key = '2026-08-24';
+  for (const original of [null,0,25,95]) {
+    for (const fromHome of [false,true]) {
+      let state = save(fresh(), item(), original);
+      const id = task(state, key).id;
+      state = fromHome ? run(state, 'TOGGLE_TODAY', {id}) : run(state,'CHECKIN_COMPLETE',{id:'word',key});
+      assert(record(state,key).progress === (original === null ? null : 100) && task(state,key).completed, '从任一入口完成有进度/无进度打卡');
+      state = normalizeData(JSON.parse(JSON.stringify(state)));
+      state = fromHome ? run(state,'CHECKIN_UNDO',{id:'word',key}) : run(state,'TOGGLE_TODAY',{id});
+      assert(task(state,key).progress === original && record(state,key).progress === original && !task(state,key).completed &&
+        record(state,key).status === 'ready' && checkInStats(state).completed === 0,'重启改从另一入口撤销，状态、统计和原始进度一致');
+    }
+  }
+  // 进度编辑用真实完成时间记账，跨日用例与本机日期对齐，不改动系统时钟。
+  const now = load('PlanerEngine').todayKey();
+  const tomorrow = load('PlanerEngine').addDays(now,1);
+  let state = save(fresh(now), item({startDate:now}), 30);
+  state = save(state, state.checkIns[0], 100);
+  state = next(normalizeData(JSON.parse(JSON.stringify(state))), tomorrow);
+  const archived = state.history.find(entry=>entry.date===now).tasks.find(t=>t.checkInKey===now);
+  state = run(state,'RESTORE',{id:archived.id,entryDate:now,target:'today'});
+  assert(task(state,now).progress===30 && record(state,now).progress===30 &&
+    record(state,tomorrow).progress===null, '历史恢复只还原原日期30%，不会给今天写入百分比');
+  const nextKey = '2026-08-26';
+  state = save(fresh(), item({startDate:nextKey}), 80);
+  state = run(state,'CHECKIN_ADVANCE',{id:'word',key:nextKey});
+  state = run(normalizeData(JSON.parse(JSON.stringify(state))),'CHECKIN_UNDO',{id:'word',key:nextKey});
+  assert(record(state,nextKey)?.progress===80 && !state.todayTasks.length, '提前完成撤销后保留未来80%进度且不生成日程');
+}
 let progressState = save(fresh(), item({ autoIncrement: true }), 45);
 assert(task(progressState, '2026-08-24').progress === 45 && record(progressState, '2026-08-24').progress === 45 && record(progressState, '2026-08-24').status === 'ready', '保存本期进度同时写入独立周期和当日日程');
 const editable = checkInEditableRecord(progressState, progressState.checkIns[0]); editable.progress = 99;
@@ -423,12 +465,46 @@ progressState = save(progressState, progressState.checkIns[0], 60);
 assert(record(progressState, '2026-08-24').status === 'ready' && !task(progressState, '2026-08-24').completed && !record(progressState, '2026-08-24').completedAt && task(progressState, '2026-08-24').progress === 60, '已完成周期改为低于100时取消完成并保留新进度');
 progressState = run(progressState, 'CHECKIN_COMPLETE', { id: 'word', key: '2026-08-24' });
 progressState = run(progressState, 'CHECKIN_UNDO', { id: 'word', key: '2026-08-24' });
-assert(record(progressState, '2026-08-24').progress === 0 && task(progressState, '2026-08-24').progress === 0 && !task(progressState, '2026-08-24').completed, '完成后撤销清除100%状态，周期与重建日程进度一致');
+assert(record(progressState, '2026-08-24').progress === 60 && task(progressState, '2026-08-24').progress === 60 && !task(progressState, '2026-08-24').completed, '完成后撤销还原60%，周期与重建日程进度一致');
 progressState = run(progressState, 'EDIT_TASK', { id: task(progressState, '2026-08-24').id, progress: 75 });
 const progressReloaded = normalizeData(JSON.parse(JSON.stringify(progressState)));
 assert(record(progressReloaded, '2026-08-24').progress === 75 && checkInEditableRecord(progressReloaded, progressReloaded.checkIns[0]).progress === 75, '普通日程入口修改进度后周期和编辑器读取最新值，重启不丢失');
 const progressNext = next(progressReloaded, '2026-08-25');
 assert(record(progressNext, '2026-08-25').progress === null && task(progressNext, '2026-08-25').progress === null && record(progressNext, '2026-08-24').progress === 75, '新周期不继承上一期百分比，旧周期保持原进度');
+{
+  // 将保存前的确认内容与实际保存后消失的未完成进度逐一比对，防止提示过多或漏报。
+  const partial = save(fresh(),item(),25);
+  const sources = [partial, save(fresh(),item(),0), save(fresh(),item(),100),
+    run(partial,'CHECKIN_PAUSE',{id:'word'}),
+    save(fresh(), item({startDate:'2026-08-25'}), 40),
+    save(next(partial,'2026-08-25'),item(),60)];
+  const rules = [{name:'只改名称'}, {startDate:'2026-08-28'}, {frequency:'weekly',weekdays:[1,4]},
+    {frequency:'weekly',weekdays:[2]}, {frequency:'monthly',monthDays:[31]}, {frequency:'weekly',quota:3}];
+  let checked=0;
+  for(const before of sources) for(const rule of rules){
+    const candidate = Object.assign(before.checkIns[0].clone(),rule);
+    const snapshot = JSON.stringify(before);
+    const warnings = removedCheckInProgress(before,candidate).map(r=>[r.key,r.progress]);
+    const impacted = removedQuotaSwitchTasks(before,candidate);
+    if (snapshot!==JSON.stringify(before)) throw new Error('预览进度影响时改变了数据');
+    const after = save(before,candidate);
+    const stillThere = new Set([...after.todayTasks,...after.futureTasks].map(t=>t.id));
+    const removedTasks = [...before.todayTasks,...before.futureTasks].filter(t=>t.checkInId===candidate.id&&!stillThere.has(t.id));
+    if(impacted!==(candidate.quota>0?removedTasks.length:0))throw new Error('切换次数时日程提醒与实际结果不一致');
+    const dropped = before.checkInRecords.filter(r=>r.status!=='completed' && r.progress>0 &&
+      !after.checkInRecords.some(value=>value.itemId===r.itemId && value.key===r.key && value.progress===r.progress))
+      .map(r=>[r.key,r.progress]);
+    if(JSON.stringify(warnings)!==JSON.stringify(dropped)) throw new Error(JSON.stringify({rule,warnings,dropped}));
+    checked++;
+  }
+  assert(checked===36, '36 种规则编辑的影响预告与实际移除结果一致，涵盖过去、今天、未来、暂停与已完成');
+}
+const untouchedFuture = save(fresh(), item({ startDate: '2026-08-25' }), null);
+assert(!untouchedFuture.checkInRecords.length && !untouchedFuture.todayTasks.length,
+  '未来计划只清空进度时不制造空记录和日程');
+const invalidPeriod = run(progressState, 'CHECKIN_SAVE', {checkIn:progressState.checkIns[0], progress:90,key:'2026-02-30'});
+assert(record(invalidPeriod, '2026-08-24').progress===75 && task(invalidPeriod, '2026-08-24').progress===75,
+  '无效周期日期不能误写今天的进度');
 let futureProgress = save(progressState, item({ ...progressState.checkIns[0], startDate: '2026-08-25' }), 50);
 assert(!record(futureProgress, '2026-08-24') && record(futureProgress, '2026-08-25').progress === 50 && record(futureProgress, '2026-08-25').name === '复习单词289-298' && !futureProgress.todayTasks.length && !futureProgress.futureTasks.length, '改为明日开始并设置50%只写新首期进度，今天清除且不泄漏未来日程');
 futureProgress = save(futureProgress, futureProgress.checkIns[0], 100);
@@ -825,6 +901,15 @@ const backupSource = sender.clone();
 backupSource.settings.sendScheduleHistory = false;
 backupSource.groups.push('阅读');
 const restoredBackup = decodeBackup(encodeBackup(backupSource));
+const duplicateBackup = backupSource.clone();
+duplicateBackup.todayTasks.push(duplicateBackup.futureTasks[0].clone());
+const badDateBackup = backupSource.clone();
+badDateBackup.futureTasks[0].dueDate = '2026-02-31';
+for (const invalidBackup of [duplicateBackup, badDateBackup]) {
+  let rejected = false;
+  try { decodeBackup(encodeBackup(invalidBackup)); } catch { rejected = true; }
+  assert(rejected, '恢复前拒绝跨区重复日程 ID 或不存在的截止日期');
+}
 assert(restoredBackup.history[0].tasks.length === 146 && restoredBackup.checkInRecords[0].entries.length === 2 &&
   restoredBackup.groups.includes('阅读') && !restoredBackup.settings.shareCheckInProgress &&
   restoredBackup.futureTasks[0].id === 'bulk-future', '文件备份可还原完整历史、次数明细、分组、未来日程和偏好，不受投送开关影响');
@@ -1138,4 +1223,108 @@ console.log('暂停、改期、恢复与重启组合回归');
   assert(names(textResumed,1)==='周末跑','手动命名计划在暂停中撤销未来快照，跨日恢复也使用新名称');
 }
 
+// 清单上的配额、旧字段及接收边界需要穿过真实序列化入口。
+{
+  const { quotaTodayCount, recommendedRange } = load('CheckInEngine');
+  const plan = quotaReceived.checkIns[0];
+  assert(quotaTodayCount(quotaReceived,plan) === 2 && !quotaTodayCount(quotaReceived,plan,'2026-08-25') &&
+    !quotaTodayCount(quotaSource,plan,'2026-08-23'), '列表计数只显示当前系列且不预支未来');
+  const empty = save(fresh(),item({frequency:'monthly',quota:4}));
+  assert(!quotaTodayCount(empty,empty.checkIns[0]) && !previewCheckInRecord(empty,'word',transferDate) &&
+    previewCheckInRecord(quotaReceived,plan.id,transferDate).count === 2, '空配额日不制造周期，已有次数按快照显示');
+  for (const type of ['CHECKIN_COMPLETE','CHECKIN_GENERATE','CHECKIN_UNDO','CHECKIN_BACKFILL','CHECKIN_ADVANCE']) {
+    assert(error(empty,type,{id:'word'}).includes('+1'), '配额模式拒绝固定周期动作 ' + type);
+  }
+  const grouped = save(shareSource, item({frequency:'weekly',quota:3,group:'学习'}));
+  assert(grouped.todayTasks[0].group === '学习' && record(grouped,transferDate).group === '学习',
+    '保留当日完成记录切换为配额后改组，同步当期快照和完成日程');
+  assert(recommendedRange(item({autoIncrement:true})).start === 289 &&
+    recommendedRange(item({autoIncrement:true,rangeUpdatedFor:transferDate})).start === 299,
+    '旧版未指定日期的递增预览区分已生成和未生成');
+  const orphaned = fresh();
+  orphaned.checkInRecords.push(Object.assign(new CheckInRecord(), {itemId:'old-a',key:transferDate,status:'completed'}),
+    Object.assign(new CheckInRecord(), {itemId:'old-b',key:transferDate,status:'ready'}));
+  assert(checkInStats(orphaned).completed === 1 && checkInStats(orphaned).total === 2,
+    '旧版孤立快照保留既有统计口径');
+}
+{
+  const { transferPrefix } = load('GestureTransfer');
+  const pack = payload => transferPrefix + encodeURIComponent(JSON.stringify(payload));
+  const original = JSON.parse(decodeURIComponent(planLink.slice(transferPrefix.length)));
+  const old = {...original,activeKeys:undefined,plan:{...original.plan,group:'阅读'}};
+  const legacy = receive(fresh(),pack(old));
+  assert(legacy.groups.includes('阅读') && legacy.todayTasks[0].completed, '旧链接未附在列键时恢复当天已完成日程和分组');
+  assert(!receive(fresh('2026-08-25'),pack(old)).todayTasks.some(t=>t.checkInKey===transferDate),
+    '旧链接不把昨天的完成项重建为今日待办');
+  const template = receive(fresh(),pack({...old,kind:'template',plan:{...old.plan,startDate:'2026-08-27'}}));
+  assert(template.checkIns[0].startDate === '2026-08-27' && !template.todayTasks.length, '只收规则仍保留将来的开始日');
+  const reject = (fn, why) => {
+    let caught = false;
+    try { fn(); } catch { caught = true; }
+    assert(caught,why);
+  };
+  for (const invalid of [{...original,kind:'unknown'}, {...original,records:undefined}, {...original,activeKeys:['bad']},
+    {...original,plan:{...original.plan,endedDate:transferDate}}, {kind:'task',task:{...transferTask,dueDate:'2026-02-30'},section:'today'}]) {
+    reject(()=>decodeTransfer(pack(invalid)),'非法计划、周期或日历字段拒绝接收');
+  }
+  reject(()=>sharePlan(fresh(),'missing'),'失效计划不能投送');
+  reject(()=>shareSchedule(Object.assign(transferTask.clone(),{text:'字'.repeat(16000)}),'today'),'单条超限时拒绝截断发送');
+  reject(()=>batchSnapshot(fresh()),'无可传送项目时拒绝空批次');
+  const valid = JSON.parse(batchSnapshot(shareSource));
+  for (const invalid of [{},{...valid,plans:[{}]},{...valid,records:[{itemId:'word',key:'2026-02-30'}]},
+    {...valid,history:[{date:'无日期',tasks:[]}]},{...valid,today:[{...valid.today[0],checkInKey:'bad'}]}]) {
+    const local=fresh();const before=JSON.stringify(local);
+    reject(()=>mergeBatch(local,JSON.stringify(invalid)),'非法批次整批拒绝');
+    assert(JSON.stringify(local)===before,'拒绝批次不更改本地状态');
+  }
+  const ended = run(shareSource,'CHECKIN_END',{id:'word'});
+  const endedBatch = batchSnapshot(ended);
+  const templateOnly = fresh();templateOnly.settings.shareCheckInProgress=false;
+  for (const local of [templateOnly,fresh()]) {
+    const read = mergeBatch(local,endedBatch).data;
+    assert(read.checkIns[0].paused && read.checkIns[0].endedDate === transferDate &&
+      !!read.checkInRecords.length === local.settings.shareCheckInProgress,'整批导入已结束计划仍为历史，接续开关决定是否保留周期');
+  }
+  const later = save(fresh(),item({startDate:'2026-08-27',group:'未来计划'}));
+  const imported = mergeBatch(templateOnly,batchSnapshot(later)).data;
+  assert(imported.groups.includes('未来计划') && imported.checkIns[0].startDate==='2026-08-27','批量仅收规则保留计划组和将来的起始日');
+  reject(()=>decodeBackup(encodeBackup({...backupSource,groups:undefined})),'外部备份缺少分组目录时拒绝替换');
+  const duplicate = shareSource.clone();duplicate.todayTasks.push(duplicate.todayTasks[0].clone());
+  reject(()=>decodeBackup(encodeBackup(duplicate)),'备份含重复关联日程时拒绝有损还原');
+}
+// 表单和失效事件必须经过同一校验，拒绝时再次执行 reducer 也不能生成记录。
+{
+  for (const [patch, field] of [
+    [{startDate:'2026-02-29'},'开始日期'], [{frequency:'yearly'},'重复频率'],
+    [{frequency:'daily',quota:1},'配额模式'], [{frequency:'weekly',quota:1.5},'整数'],
+    [{frequency:'weekly',quota:7},'1 到 6'], [{frequency:'monthly',quota:29},'1 到 28'],
+    [{frequency:'weekly',weekdays:[]},'星期'], [{frequency:'weekly',weekdays:[7]},'星期'],
+    [{frequency:'monthly',monthDays:[]},'每月日期'], [{frequency:'monthly',monthDays:[32]},'每月日期']
+  ]) {
+    const candidate = item(patch);
+    assert(validateCheckIn(candidate).includes(field) && !save(fresh(),candidate).checkIns.length,
+      '无效表单明确指出字段，不能创建计划 ' + field);
+  }
+  const {validateCheckInRange} = load('CheckInEngine');
+  assert(validateCheckInRange(-1,1) && validateCheckInRange(2,1) && !validateCheckInRange(1,1),
+    '旧版区间校验区分负数、倒序和单值');
+  const regular=save(fresh());
+  const done=run(regular,'CHECKIN_COMPLETE',{id:'word'});
+  const paused=run(regular,'CHECKIN_PAUSE',{id:'word'});
+  const quota=save(fresh(),item({frequency:'weekly',quota:3}));
+  const pausedQuota=run(next(quota,'2026-08-25'),'CHECKIN_PAUSE',{id:'word'});
+  const missing=regular.clone(); missing.checkInRecords=[]; missing.todayTasks=[];
+  for (const [data,type,extra,reason] of [
+    [regular,'CHECKIN_SAVE',{},'缺少'], [regular,'CHECKIN_RESUME',{},'进行中'],
+    [paused,'CHECKIN_PAUSE',{},'已暂停'], [regular,'CHECKIN_QUOTA_ADD',{},'配额模式'],
+    [pausedQuota,'CHECKIN_QUOTA_ADD',{},'暂停'], [quota,'CHECKIN_QUOTA_REMOVE',{key:'2026-08-23'},'今天'],
+    [regular,'CHECKIN_BACKFILL',{key:'2026-08-23'},'有效周期'], [regular,'CHECKIN_BACKFILL',{key:transferDate},'过去'],
+    [regular,'CHECKIN_COMPLETE',{rangeStart:4},'名称'], [missing,'CHECKIN_COMPLETE',{},'生成日程'],
+    [done,'CHECKIN_COMPLETE',{},'已完成'], [regular,'CHECKIN_UNDO',{},'尚未完成']
+  ]) {
+    const payload={id:'word',...extra}; const before=JSON.stringify(data);
+    assert(error(data,type,payload).includes(reason) && JSON.stringify(run(data,type,payload))===before,
+      '失效或重复动作拒绝且状态不变 ' + type + ' / ' + reason);
+  }
+}
 console.log(`打卡逻辑：${passed} 项通过。`);

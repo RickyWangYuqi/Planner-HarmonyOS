@@ -13,7 +13,7 @@
 
 ## 验证
 
-1. `test-home-header.mjs` 26、`test-drag.mjs` 206、`test-scroll-form.mjs` 27、`test-tablet.mjs` 26、`test-index-sheets.mjs` 22，共 307 项断言通过。
+1. `test-home-header.mjs` 26、当轮拖动边界验证 206、`test-scroll-form.mjs` 27、`test-tablet.mjs` 26、`test-index-sheets.mjs` 22，共 307 项断言通过。
 2. npm `@deveco/deveco-cli 1.3.9`，参考 CLI 的滚动量分配文档与本地 SDK 的 `onWillScroll` / `ScrollSource` 定义；`check arkts` 45 文件无错误，release 签名构建成功。保留既有输入控制器设备能力与混淆警告。
 3. HUAWEI Mate 80 Pro Max / API 26 覆盖安装和启动 `Smoke: PASS`。
 4. 真机未来列表上划后标题变为 52vp，下划回顶后变回 112vp；空白标题处上 / 下划也能收放；紧凑状态日历可打开和关闭。启动与最后回到首页均为展开状态。

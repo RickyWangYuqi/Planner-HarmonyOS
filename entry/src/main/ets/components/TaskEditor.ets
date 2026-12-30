@@ -3,6 +3,7 @@ import { ResponsiveLayout } from '../theme/ResponsiveLayout';
 import { window } from '@kit.ArkUI';
 import { AppAction, AppData, Task } from '../model/PlanerModel';
 import { addDays } from '../model/PlanerEngine';
+import { DraftGuard } from './DraftGuard';
 import { Palette } from '../theme/Theme';
 import { Materials, Motion, PlanerControlModifier, ButtonFeedback } from '../theme/Appearance';
 import { PlanerCalendar } from './CalendarPicker';
@@ -20,15 +21,19 @@ export struct TaskEditor {
   @Prop mode: string = 'add';
   @Prop targetIndex: number = 0;
   @Prop targetGroup: string | null | undefined = undefined;
-  onAction: (action: AppAction) => void = (_action: AppAction): void => {};
+  onAction: (action: AppAction) => string = (_action: AppAction): string => '';
   onClose: () => void = (): void => {};
   onDelete: () => void = (): void => {};
+  draftGuard: DraftGuard | undefined = undefined;
+  private stopWatching: (() => void) | undefined = undefined;
+  private removingGroup: boolean = false;
   @State private content: string = '';
   @State private pressedButton: string = '';
   @State private startDate: string = '';
   @State private dueDate: string = '';
   @State private dueDateError: string = '';
   @State private dateField: string = 'due';
+  @State private calendarShown: boolean = true;
   @State private selectedGroup: string = '';
   @State private draftGroups: string[] = [];
   @State private deletedGroups: string[] = [];
@@ -36,12 +41,13 @@ export struct TaskEditor {
   @State private groupName: string = '';
   @State @Watch('deleteModeChanged') private deleteMode: string = '';
   @State private deleteShakeAngle: number = 0;
-  @State private createdGroup: string = '';
   @State private progressEnabled: boolean = false;
   @State private progressValue: number = 0;
   private deleteShakeTimer: number = -1;
   private deleteShakeDirection: number = 1;
   private editorActive: boolean = false;
+  private submitted: boolean = false;
+  @State private submitError: string = '';
   @State private editorWidth: number = 0;
   @State private keyboardInset: number = 0;
   private editorWindow: window.Window | undefined = undefined;
@@ -63,12 +69,14 @@ export struct TaskEditor {
     this.updateKeyboardInset();
     this.scheduleDueDateScroll();
   };
-  private progressDirty: boolean = false;
+  @State private progressDirty: boolean = false;
   private progressStops: number[] = [0, 25, 50, 75, 100];
   private scroller: Scroller = new Scroller();
 
   aboutToAppear(): void {
     this.editorActive = true;
+    this.submitted = false;
+    this.submitError = '';
     // 控制器为可选能力；不支持完整 ArkUI 的设备沿用输入组件默认行为。
     if (canIUse('SystemCapability.ArkUI.ArkUI.Full')) {
       this.contentController = new TextAreaController();
@@ -85,13 +93,32 @@ export struct TaskEditor {
       this.startDate = task.startDate || '';
       this.dueDate = task.dueDate || '';
     }
+    this.calendarShown = !this.dueDate;
     if (task) {
       this.progressEnabled = task.progress !== null || task.completed;
-      this.progressValue = task.progress !== null ? task.progress : (task.completed ? 100 : 0);
+      this.progressValue = task.completed ? 100 : (task.progress || 0);
     }
+    const initial = this.draftState();
+    this.stopWatching = this.draftGuard?.watch((): boolean => !this.submitted && initial !== this.draftState());
+  }
+
+  private draftState(): string {
+    // 已单独确认删除的分组不属于日程草稿。
+    const group = this.selectedGroup || (this.task?.group && this.deletedGroups.includes(this.task.group) ? this.task.group : '');
+    return JSON.stringify([this.content.trim(), this.hasDates() ? this.startDate : '',
+      this.hasDates() ? this.dueDate : '', group,
+      this.creatingGroup ? this.groupName.trim() : '', this.progressEnabled ? String(this.progressValue) : '']);
+  }
+
+  private cancelEditing(): void {
+    this.deleteMode = '';
+    this.cancelDueDateScroll();
+    if (this.draftGuard) this.draftGuard.request(this.getUIContext(), this.palette, () => this.onClose());
+    else this.onClose();
   }
 
   aboutToDisappear(): void {
+    this.stopWatching?.();
     this.editorActive = false;
     this.pressedButton = '';
     this.cancelDueDateScroll();
@@ -276,19 +303,34 @@ export struct TaskEditor {
   }
 
   private validDueDate(): boolean {
+    // 已完成且保留至截止日的任务仍在未来区。原截止日可以保留，改期才要求次日起。
+    const retainOriginal = this.mode === 'edit' && this.data.settings.retainCompletedFutureUntilDue &&
+      this.task?.completed && this.task.dueDate === this.dueDate;
     return /^\d{4}-\d{2}-\d{2}$/.test(this.dueDate) && addDays(this.dueDate, 0) === this.dueDate &&
-      this.dueDate >= this.minDate() && (!this.startDate || this.dueDate >= this.startDate);
+      (!!retainOriginal || this.dueDate >= this.minDate()) && (!this.startDate || this.dueDate >= this.startDate);
   }
 
   private canSubmit(): boolean {
     return this.canAttemptSubmit() && (!this.hasDates() || this.validDueDate());
   }
 
+  private submitLabel(): string {
+    if (this.hasDates() && !this.validDueDate()) return '选择截止日期';
+    if (this.mode === 'move') return '确认移动';
+    if (this.mode !== 'edit') return '添加';
+    const upcoming = this.hasDates() || (!!this.task?.dueDate && !!this.task.scheduledDate &&
+      this.task.scheduledDate > (this.data.lastRolloverDate || this.data.currentDate));
+    if (this.progressEnabled && this.progressValue === 100 && this.progressDirty && !this.task?.completed &&
+      upcoming && !this.data.settings.retainCompletedFutureUntilDue) return '完成并归档';
+    return '保存';
+  }
+
   private showDueDateError(): void {
     // 日期区域共用一个日历；校验失败时先切回必选的截止日期。
     this.dateField = 'due';
+    this.calendarShown = true;
     const earliest = this.startDate > this.minDate() ? this.startDate : this.minDate();
-    this.dueDateError = this.dueDate ? `请选择有效的截止日期，不能早于 ${earliest}。` : '请选择截止日期后再提交。';
+    this.dueDateError = this.dueDate ? `请选择有效的截止日期，不能早于 ${earliest}。` : '请选择截止日期';
     if (this.dueDateScrollPending || this.dueDateScrollAnimating) return;
     this.dueDateScrollPending = true;
     // 先结束文本编辑，再等待系统键盘高度归零和表单避让动画结束。
@@ -378,7 +420,6 @@ export struct TaskEditor {
     }
     this.getUIContext().animateTo(Motion.quick(), () => {
       this.deleteMode = '';
-      this.createdGroup = '';
       this.selectedGroup = this.selectedGroup === group ? '' : group;
     });
   }
@@ -401,9 +442,6 @@ export struct TaskEditor {
     this.animateGroup(() => {
       if (!this.groups().includes(group)) {
         this.draftGroups = this.draftGroups.concat([group]);
-        this.createdGroup = group;
-      } else {
-        this.createdGroup = '';
       }
       this.deletedGroups = this.deletedGroups.filter((deleted: string): boolean => deleted !== group);
       this.selectedGroup = group;
@@ -413,26 +451,46 @@ export struct TaskEditor {
     });
   }
 
+  private groupDeleteHint(group: string): string {
+    if (!this.data.groups.includes(group)) return '点叉号只移除本次新建的分组。再点标签退出删除模式。';
+    return '点叉号确认删除分组，组内日程和打卡计划会保留。再点标签退出。';
+  }
+
+  private async confirmRemoveGroup(group: string): Promise<void> {
+    if (!this.editorActive || this.removingGroup || this.deleteMode !== group) return;
+    if (!this.data.groups.includes(group)) { this.removeGroup(group); return; }
+    this.removingGroup = true;
+    try {
+      const result = await this.getUIContext().getPromptAction().showDialog(Materials.confirmation(this.palette, {
+        title: '删除分组“' + group + '”？',
+        message: '组内当日和未来日程、打卡计划都会移到未分组。删除立即生效，取消编辑也不会恢复分组。',
+        buttons: [{ text: '取消', color: this.palette.textSoft }, { text: '删除分组', color: this.palette.danger }]
+      }));
+      if (result.index === 1 && this.editorActive && this.deleteMode === group && this.data.groups.includes(group)) {
+        this.removeGroup(group);
+      }
+    } catch (_) {
+      // 未明确确认时不改动分组。
+    } finally {
+      this.removingGroup = false;
+    }
+  }
+
   private removeGroup(group: string): void {
     // 已保存分组的删除立即生效；取消表单也不撤回。草稿只影响本次编辑。
-    const saved = this.data.groups.includes(group);
+    if (this.data.groups.includes(group)) {
+      const action = new AppAction('DELETE_GROUP');
+      action.group = group;
+      action.section = 'both';
+      this.submitError = this.onAction(action) || '';
+      if (this.submitError) return;
+    }
     this.animateGroup(() => {
       this.draftGroups = this.draftGroups.filter((draft: string): boolean => draft !== group);
       this.deletedGroups = this.deletedGroups.concat([group]);
       if (this.selectedGroup === group) this.selectedGroup = '';
-      if (this.createdGroup === group) this.createdGroup = '';
       this.deleteMode = '';
     });
-    if (saved) {
-      const today = new AppAction('DELETE_GROUP');
-      today.group = group;
-      today.section = 'today';
-      this.onAction(today);
-      const future = new AppAction('DELETE_GROUP');
-      future.group = group;
-      future.section = 'future';
-      this.onAction(future);
-    }
   }
 
   private pickStart(key: string): void {
@@ -459,7 +517,15 @@ export struct TaskEditor {
     this.groupController?.stopEditing();
     this.focusedInput = '';
     this.getUIContext().getFocusController().clearFocus();
-    this.getUIContext().animateTo(Motion.quick(), () => { this.dateField = field; });
+    this.getUIContext().animateTo(Motion.quick(), () => {
+      this.calendarShown = !this.calendarShown || this.dateField !== field || !this.validDueDate();
+      this.dateField = field;
+    });
+    this.cancelDueDateScroll();
+    if (this.calendarShown) {
+      this.dueDateScrollPending = true;
+      this.scheduleDueDateScroll();
+    }
   }
 
   private calendarValue(): string {
@@ -467,12 +533,17 @@ export struct TaskEditor {
   }
 
   private calendarMinimum(): string {
-    return this.dateField === 'start' ? this.minDate() : (this.startDate || this.minDate());
+    return this.dateField === 'due' && this.startDate > this.minDate() ? this.startDate : this.minDate();
   }
 
   private selectCalendarDate(key: string): void {
-    if (this.dateField === 'start') this.pickStart(key);
-    else this.pickDue(key);
+    if (this.dateField === 'start') {
+      this.pickStart(key);
+      if (!this.dueDate) this.dateField = 'due';
+    } else {
+      this.pickDue(key);
+      if (this.validDueDate()) this.calendarShown = false;
+    }
   }
 
   private clearStartDate(): void {
@@ -483,7 +554,8 @@ export struct TaskEditor {
   }
 
   private submit(): void {
-    if (!this.canAttemptSubmit()) return;
+    if (!this.editorActive || this.submitted || !this.canAttemptSubmit()) return;
+    this.submitError = '';
     if (!this.canSubmit()) {
       this.showDueDateError();
       return;
@@ -512,7 +584,9 @@ export struct TaskEditor {
     if (this.mode === 'edit' && this.progressDirty) {
       action.progress = this.progressEnabled ? this.progressValue : null;
     }
-    this.onAction(action);
+    this.submitted = true;
+    this.submitError = this.onAction(action) || '';
+    if (this.submitError) { this.submitted = false; return; }
     this.onClose();
   }
 
@@ -557,9 +631,10 @@ export struct TaskEditor {
       .attributeModifier(new PlanerControlModifier(this.palette, false, true, true, undefined, true))
       .responseRegion({ x: -10, y: -10, width: 44, height: 44 })
       .id('icon-close-删除分组' + group).accessibilityText('删除分组' + group)
+      .accessibilityDescription(this.groupDeleteHint(group))
       .scale({ x: this.buttonScale('delete-group:' + group), y: this.buttonScale('delete-group:' + group) })
       .onTouch((event: TouchEvent): void => this.buttonTouch('delete-group:' + group, event))
-      .onClick(() => { this.releaseButtonPress(); this.removeGroup(group); })
+      .onClick(() => { this.releaseButtonPress(); this.confirmRemoveGroup(group); })
   }
 
   @Builder
@@ -601,12 +676,12 @@ export struct TaskEditor {
       .fontColor(this.palette.textSoft).attributeModifier(new PlanerControlModifier(this.palette))
       .scale({ x: this.buttonScale('task-cancel'), y: this.buttonScale('task-cancel') })
       .onTouch((event: TouchEvent): void => this.buttonTouch('task-cancel', event))
-      .onClick(() => { this.releaseButtonPress(); this.deleteMode = ''; this.cancelDueDateScroll(); this.onClose(); })
+      .onClick(() => { this.releaseButtonPress(); this.cancelEditing(); })
   }
 
   @Builder
   private taskSubmitButton() {
-    Button(this.mode === 'move' ? '确认移动' : (this.mode === 'edit' ? '保存' : '添加'), { type: ButtonType.Normal, stateEffect: false }).id('task-submit')
+    Button(this.submitLabel(), { type: ButtonType.Normal, stateEffect: false }).id('task-submit')
       .width('100%').height(46).fontSize(15).fontWeight(FontWeight.Medium).borderRadius(12)
       .fontColor(this.palette.accent).attributeModifier(new PlanerControlModifier(this.palette, true))
       .enabled(this.canAttemptSubmit())
@@ -663,17 +738,17 @@ export struct TaskEditor {
             .onBlur(() => this.blurInput('group-name'))
             .onChange((value: string) => this.groupName = value)
             .onSubmit(() => this.createGroup())
-          Text('填写名称后，可创建并选中，也可随日程一起保存。')
-            .width('100%').fontSize(12).lineHeight(18).fontColor(this.palette.textSoft)
           Row({ space: 8 }) {
             MaterialButtonScope({ palette: this.palette, content: () => { this.groupCancelButton(); } }).layoutWeight(1).height(44)
             MaterialButtonScope({ palette: this.palette, content: () => { this.groupConfirmButton(); } }).layoutWeight(2).height(44)
           }.width('100%')
         }.transition(Motion.reveal())
       }
-      Text(this.deleteMode ? `点击叉号删除“${this.deleteMode}”，组内日程会移入未分组。再次点击标签取消删除。` :
-        (this.selectedGroup ? `${this.createdGroup === this.selectedGroup ? '已创建并选中' : '已选分组'}：${this.selectedGroup} · 随日程保存` : '当前未分组，可选择已有分组或新建'))
-        .width('100%').fontSize(12).lineHeight(18).fontColor(this.selectedGroup ? this.palette.accent : this.palette.textSoft)
+      if (this.deleteMode) {
+        Text(this.groupDeleteHint(this.deleteMode)).width('100%').fontSize(12).lineHeight(18).fontColor(this.palette.danger)
+      } else if (this.selectedGroup && this.draftGroups.includes(this.selectedGroup)) {
+        Text('新分组随日程保存').width('100%').fontSize(12).lineHeight(18).fontColor(this.palette.accent)
+      }
     }.width('100%').alignItems(HorizontalAlign.Start).id('task-groups')
   }
 
@@ -712,6 +787,8 @@ export struct TaskEditor {
         Column({ space: 8 }) {
           Slider({ value: this.progressValue, min: 0, max: 100, step: 5, style: SliderStyle.OutSet })
             .width('100%').selectedColor(this.palette.accent).id('progress-slider')
+            // 纵向滚动可能从轨道起手，等点按抬起后再更新进度。
+            .sliderInteractionMode(SliderInteraction.SLIDE_AND_CLICK_UP)
             .onChange((value: number) => {
               this.progressValue = Math.round(value);
               this.progressDirty = true;
@@ -755,14 +832,12 @@ export struct TaskEditor {
   @Builder
   private contentSectionBody() {
     Column({ space: 10 }) {
-      this.sectionHeading('日程内容', '必填')
+      this.sectionHeading('日程内容', this.mode === 'move' ? '' : '必填')
       if (this.mode === 'move') {
         Text(this.content).width('100%').fontSize(16).lineHeight(24).fontColor(this.palette.text).padding(12)
           .borderRadius(12).backgroundColor(Materials.inset(this.palette))
-        Text(this.task && this.task.dueDate ? '已填入保留的时间区间，可在下方调整。' : '设置时间区间，也可只填截止日期。')
-          .width('100%').fontSize(12).lineHeight(18).fontColor(this.palette.textSoft)
       } else {
-        TextArea({ text: this.content, placeholder: this.section === 'today' ? '今天要做点什么…' : '计划做点什么…', controller: this.contentController }).id('task-content')
+        TextArea({ text: this.content, placeholder: this.section === 'today' ? '这一天要做点什么…' : '计划做点什么…', controller: this.contentController }).id('task-content')
           .width('100%').height(96).padding(12).fontSize(16).fontColor(this.palette.text)
           .backgroundColor(Materials.input(this.palette)).borderRadius(12).placeholderColor(this.palette.textSoft)
           .border({ width: 1, radius: 12, color: this.focusedInput === 'task-content' ? this.palette.accent : this.palette.border })
@@ -780,13 +855,13 @@ export struct TaskEditor {
         Text(title).fontSize(12).fontColor(this.palette.textSoft)
         Text(this.dateFieldText(field)).fontSize(14).fontWeight(FontWeight.Medium).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .fontColor(field === 'due' && this.dueDateError ? this.palette.danger :
-            (this.dateField === field ? this.palette.accent : this.palette.text))
+          .fontColor(field === 'due' && this.dueDateError && this.dueDate ? this.palette.danger :
+            (this.calendarShown && this.dateField === field ? this.palette.accent : this.palette.text))
       }.width('100%').alignItems(HorizontalAlign.Start)
     }.layoutWeight(1).height(76).padding(12).borderRadius(12)
-      .backgroundColor(Materials.inset(this.palette, this.dateField === field))
-      .border({ width: 1, radius: 12, color: field === 'due' && this.dueDateError ? this.palette.danger :
-        (this.dateField === field ? this.palette.accent : this.palette.border) })
+      .backgroundColor(Materials.inset(this.palette, this.calendarShown && this.dateField === field))
+      .border({ width: 1, radius: 12, color: field === 'due' && this.dueDateError && this.dueDate ? this.palette.danger :
+        (this.calendarShown && this.dateField === field ? this.palette.accent : this.palette.border) })
       .id('date-' + field + '-field').accessibilityText(title + '，' + this.dateFieldText(field))
       .scale({ x: this.buttonScale('date:' + field), y: this.buttonScale('date:' + field) })
       .onTouch((event: TouchEvent): void => this.buttonTouch('date:' + field, event))
@@ -796,29 +871,29 @@ export struct TaskEditor {
   @Builder
   private dateSectionBody() {
     Column({ space: 10 }) {
-      this.sectionHeading('时间安排', '起始可选 · 截止必选')
+      this.sectionHeading('时间安排')
       Row({ space: 8 }) {
-        this.dateFieldButton('start', '起始日期')
-        this.dateFieldButton('due', '截止日期')
+        this.dateFieldButton('start', '起始日期（可选）')
+        this.dateFieldButton('due', '截止日期（必选）')
       }.width('100%')
-      if (this.dueDateError) {
+      if (this.dueDateError && this.dueDate) {
         Text(this.dueDateError).id('due-date-error').width('100%').fontSize(12).lineHeight(18)
           .fontColor(this.palette.danger).accessibilityText(this.dueDateError)
       }
-      Row() {
-        Text(this.dateField === 'start' ? '选择起始日期' : '选择截止日期')
-          .fontSize(12).fontColor(this.palette.textSoft).layoutWeight(1)
+      if (this.calendarShown) {
+        if (this.dateField === 'due' && !this.dueDate) {
+          Text('最早可选 ' + this.calendarMinimum()).id('due-date-prompt').fontSize(13).fontColor(this.palette.textSoft)
+        }
         if (this.dateField === 'start' && this.startDate) {
-          Button('清除起始日期', { type: ButtonType.Normal, stateEffect: false }).height(32).fontSize(12).borderRadius(10)
-            .responseRegion({ x: 0, y: -6, width: '100%', height: 44 })
+          Button('清除起始日期', { type: ButtonType.Normal, stateEffect: false }).height(44).fontSize(13).borderRadius(10)
             .fontColor(this.palette.accent).backgroundColor(Color.Transparent)
             .scale({ x: this.buttonScale('clear-start'), y: this.buttonScale('clear-start') })
             .onTouch((event: TouchEvent): void => this.buttonTouch('clear-start', event))
             .onClick(() => { this.releaseButtonPress(); this.clearStartDate(); })
         }
-      }.width('100%').height(32)
-      PlanerCalendar({ compact: ResponsiveLayout.editorColumns(this.editorWidth), value: this.calendarValue(), minDate: this.calendarMinimum(), palette: this.palette,
-        onSelect: (key: string) => this.selectCalendarDate(key) })
+        PlanerCalendar({ compact: ResponsiveLayout.editorColumns(this.editorWidth), value: this.calendarValue(), minDate: this.calendarMinimum(), palette: this.palette,
+          onSelect: (key: string) => this.selectCalendarDate(key) })
+      }
     }.id('task-due-date').width('100%').padding(14)
       .alignItems(HorizontalAlign.Start)
       .onAreaChange(() => this.scheduleDueDateScroll())
@@ -829,24 +904,21 @@ export struct TaskEditor {
     Column({ space: 4 }) {
       this.sectionHeading('分组', '可选')
       this.groupPicker()
-    }.width('100%').padding(14)
+    }.width('100%').padding({ top: 14, left: 14, right: 14,
+      bottom: this.creatingGroup || this.deleteMode || this.draftGroups.includes(this.selectedGroup) ? 14 : 6 })
   }
 
   @Builder
   private progressSectionBody() {
-    Column({ space: 8 }) {
+    Column() {
       this.progressEditor()
-      if (this.section === 'today' && this.task && this.task.dueDate) {
-        Text('该日程保留原时间区间，此处不修改日期。').width('100%').fontSize(12).lineHeight(18)
-          .fontColor(this.palette.textFaint)
-      }
     }.width('100%').padding(14)
   }
 
   @Builder
   private dangerSectionBody() {
     Column({ space: 10 }) {
-      this.sectionHeading('日程管理', '删除后无法恢复')
+      this.sectionHeading('日程管理')
       // 删除保留在编辑页末尾，确认和持久化仍由宿主处理。
       MaterialButtonScope({ palette: this.palette, content: () => { this.taskDeleteButton(); } }).width('100%').height(44)
     }.width('100%').padding(14)
@@ -856,11 +928,12 @@ export struct TaskEditor {
       Row({ space: 8 }) {
         Column({ space: 4 }) {
           Text(this.title()).fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette.text)
-          Text(this.mode === 'move' ? '保留日程内容，重新安排日期' :
-            (this.hasDates() ? '起始日期可选，截止日期必选' : '记录今天要完成的事'))
-            .fontSize(12).fontColor(this.palette.textSoft)
+          if (this.data.currentDate > (this.data.lastRolloverDate || this.data.currentDate)) {
+            Text((this.hasDates() ? '预览基准日 ' : '所选当日 ') + this.data.currentDate)
+              .fontSize(12).fontColor(this.palette.textSoft)
+          }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        IconButton({ icon: 'close', palette: this.palette, label: '取消编辑', onTap: () => { this.deleteMode = ''; this.cancelDueDateScroll(); this.onClose(); } })
+        IconButton({ icon: 'close', palette: this.palette, label: '取消编辑', onTap: () => { this.cancelEditing(); } })
       }.width('100%').padding({ left: 20, right: 12, top: 12, bottom: 12 })
   }
 
@@ -899,7 +972,7 @@ export struct TaskEditor {
             this.dangerSection()
           }
           }
-        }.width('100%').padding({ left: 20, right: 20, top: topInset() + (this.mode === 'move' ? 16 : 2), bottom: 24 })
+        }.width('100%').padding({ left: 20, right: 20, top: topInset() + 2, bottom: 24 })
           .alignItems(HorizontalAlign.Start)
       }.id('task-editor-scroll').layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)
         .onAreaChange(() => this.editorViewportChanged())
@@ -909,9 +982,13 @@ export struct TaskEditor {
 
   build() {
     Column({ space: 0 }) {
-      SheetScrollFrame({ palette: this.palette, fadeTail: this.mode === 'move' ? 24 : 6, viewportId: 'task-editor-scroll',
+      SheetScrollFrame({ palette: this.palette, fadeTail: 6, viewportId: 'task-editor-scroll',
         header: () => { this.sheetMainHeader(); }, content: (topInset: () => number) => { this.sheetMainScroll(topInset); } }).width('100%').layoutWeight(1)
       Divider().color(this.palette.border)
+      if (this.submitError) {
+        Text(this.submitError).id('task-submit-error').fontSize(13).fontColor(this.palette.danger)
+          .width('100%').padding({ left: 20, right: 20, top: 8 })
+      }
       Row({ space: 12 }) {
         MaterialButtonScope({ palette: this.palette, controlHeight: 46, content: () => { this.taskCancelButton(); } }).layoutWeight(1).height(46)
         MaterialButtonScope({ palette: this.palette, controlHeight: 46, content: () => { this.taskSubmitButton(); } }).layoutWeight(1).height(46)

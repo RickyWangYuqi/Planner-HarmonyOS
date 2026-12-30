@@ -336,6 +336,7 @@ export struct WidgetFace {
         }, (label: string) => label)
       }
     }.width('100%').height(this.rowHeight()).alignItems(VerticalAlign.Center)
+    .accessibilityGroup(true).accessibilityText(this.todayActionLabel(index))
     .onClick(() => this.toggleTask(index))
   }
 
@@ -378,6 +379,7 @@ export struct WidgetFace {
     .opacity(this.removingFutureId === this.futureIds[index] ? 0 : 1)
     .translate({ x: this.removingFutureId === this.futureIds[index] ? -16 : 0 })
     .animation({ duration: 180, curve: Curve.EaseIn })
+    .accessibilityGroup(true).accessibilityText(this.futureActionLabel(index))
     .onClick(() => {
       if (this.preview || index < 0 || index >= this.futureIds.length) return;
       const id: string = this.futureIds[index];
@@ -385,7 +387,8 @@ export struct WidgetFace {
       if (!this.retainCompletedFutureUntilDue) this.removingFutureId = id;
       postCardAction(this, {
         action: 'message',
-        params: { action: 'completeFuture', id: id }
+        params: { action: 'completeFuture', id: id, expectedMark: this.futureMarks[index],
+          expectedRetention: this.retainCompletedFutureUntilDue ? '1' : '0' }
       });
     })
   }
@@ -720,6 +723,7 @@ export struct WidgetFace {
                   .transition(this.textMotion())
               }, (label: string) => label)
             }.width('100%').height(this.cardSize === 'small' ? 22 : 26)
+              .accessibilityGroup(true).accessibilityText(this.todayActionLabel(this.leadIndex))
               .onClick(() => this.toggleTask(this.leadIndex))
             if (this.cardSize !== 'small' && this.metas[this.leadIndex]) {
               ForEach([this.metas[this.leadIndex]], (label: string) => {
@@ -749,11 +753,23 @@ export struct WidgetFace {
         .onClick(() => this.openApp())
   }
 
+  private todayActionLabel(index: number): string {
+    return (this.marks[index] === '1' ? '取消完成，' : '标记为完成，') + this.texts[index] +
+      (this.metas[index] ? '，' + this.metas[index] : '');
+  }
+
+  private futureActionLabel(index: number): string {
+    const done = this.futureMarks[index] === '1';
+    const label = this.retainCompletedFutureUntilDue ? (done ? '取消完成' : '标记为完成') :
+      (done ? '归入历史' : '完成并归入历史');
+    return label + '，' + this.futureTexts[index] + '，' + this.futureRanges[index];
+  }
+
   private toggleTask(index: number): void {
     if (this.preview || index < 0 || index >= this.ids.length) return;
     const id: string = this.ids[index];
     if (!id) return;
-    postCardAction(this, { action: 'message', params: { action: 'toggle', id: id } });
+    postCardAction(this, { action: 'message', params: { action: 'toggle', id: id, expectedMark: this.marks[index] } });
   }
 
   build() {

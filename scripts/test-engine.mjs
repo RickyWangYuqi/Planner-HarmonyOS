@@ -449,22 +449,97 @@ console.log('21) 自动定位仅由完成第一个未完成项触发');
   assert(s.todayAnchorId === null, '关闭自动定位清空锚点');
 }
 
-console.log('22) 起始日期、未来进度及恢复与桌面边缘规则一致');
+console.log('22) 起始日期、未来完成和历史恢复保持一致');
 {
   let s = fresh();
   s = reducer(s, { type: 'ADD_TASK', section: 'future', text: '区间任务', startDate: '2026-08-25', dueDate: '2026-08-30' });
   const id = s.futureTasks[0].id;
   s = reducer(s, { type: 'ROLLOVER_TO', key: '2026-08-25' });
   assert(s.futureTasks.length === 1 && s.todayTasks.length === 0, '仅到起始日不会提前移入当日');
+  s = reducer(s, { type: 'EDIT_TASK', id, text: '区间任务', progress: 35 });
+  const viaToggle = reducer(s, { type: 'COMPLETE_FUTURE', id });
   s = reducer(s, { type: 'EDIT_TASK', id, text: '区间任务', progress: 100 });
-  assert(s.futureTasks[0].completed && s.history.length === 0, '未来编辑至100%保持未来列表，与桌面一致');
-  s = reducer(s, { type: 'COMPLETE_FUTURE', id });
-  assert(s.history[0].date === '2026-08-25' && s.history[0].tasks[0].plannedDate === '2026-08-30', '未来勾选按当前日期归档并保留计划日期');
-  s = reducer(s, { type: 'RESTORE', entryDate: '2026-08-25', id, target: 'future' });
-  assert(!s.futureTasks[0].completed && s.futureTasks[0].dueDate === '2026-08-30' && s.futureTasks[0].progress === 100, '恢复沿用计划日期并保留原始进度');
+  for (const completed of [viaToggle, s]) {
+    assert(!completed.futureTasks.length && completed.history[0].tasks[0].completed, '无保留时勾选和编辑至100%都立即归档');
+    assert(completed.history[0].date === '2026-08-25' && completed.history[0].tasks[0].plannedDate === '2026-08-30',
+      '按真实完成日期归档，保留原计划日期');
+    const restored = reducer(JSON.parse(JSON.stringify(completed)), { type: 'RESTORE', entryDate: '2026-08-25', id, target: 'future' });
+    assert(!restored.futureTasks[0].completed && restored.futureTasks[0].dueDate === '2026-08-30' &&
+      restored.futureTasks[0].progress === 35 && restored.futureTasks[0].progressBeforeCompletion === undefined,
+      '重载并恢复后回到35%，不出现未完成100%');
+    s = restored;
+  }
   s = reducer(s, { type: 'MOVE_TASK', id, to: 'today', toIndex: 0 });
   s = reducer(s, { type: 'EDIT_TASK', id, text: '当日任务', startDate: '2026-09-01', dueDate: '2026-09-03' });
   assert(s.todayTasks[0].startDate === '2026-08-25' && s.todayTasks[0].dueDate === '2026-08-30', '编辑当日完整保留隐藏起止日期');
+}
+
+{
+  for (const retain of [false, true]) {
+    for (const viaEditor of [false, true]) {
+      let s = reducer(fresh(), { type: 'SET_SETTINGS', patch: { retainCompletedFutureUntilDue: retain } });
+      s = reducer(s, {type: 'ADD_TASK', text: '周末出游', section: 'future', dueDate: '2026-08-30'});
+      const id = s.futureTasks[0].id;
+      s = reducer(s, {type:'EDIT_TASK', id, text:'周末出游', progress: 45});
+      s = reducer(s, {type:'SELECT_DATE', key:'2026-08-30'});
+      assert(s.todayTasks[0].id === id, '预览日程出现在对应日期');
+      s = reducer(s, viaEditor ? {type:'EDIT_TASK', id, text:'周末出游', progress:100} : {type:'TOGGLE_TODAY', id});
+      assert(!s.todayTasks.length && (retain ? s.futureTasks[0].completed : s.history[0].date === '2026-08-24'),
+        '预览日完成遵循保留开关和真实归档日期');
+      if (retain) {
+        s = reducer(s, {type:'COMPLETE_FUTURE',id});
+        assert(!s.todayTasks[0].completed && s.todayTasks[0].progress === 45, '保留模式在预览日撤销返回45%');
+      }
+    }
+  }
+  let s = reducer(fresh(), {type:'ADD_TASK', text:'旧日程', section:'future', dueDate:'2026-08-29'});
+  const legacy = s.futureTasks[0];
+  legacy.progress = 100; legacy.completed = true;
+  s = reducer(s, {type:'COMPLETE_FUTURE',id:legacy.id});
+  assert(!s.history.length && !s.futureTasks[0].completed && s.futureTasks[0].progress === 0,
+    '旧版已完成的未来日程被再次点击时撤销，无快照的100%回到0%');
+  s = reducer(s, {type:'ADD_TASK', text:'今天', section:'today'});
+  const id = s.todayTasks[0].id;
+  for (const value of [null,0,25,99]) {
+    s = reducer(s,{type:'EDIT_TASK',id,text:'今天',progress:value});
+    s = reducer(s,{type:'EDIT_TASK',id,text:'今天',progress:100});
+    const at = s.todayTasks[0].completedAt;
+    s = reducer(s,{type:'EDIT_TASK',id,text:'今天',progress:100});
+    assert(at === s.todayTasks[0].completedAt && s.todayTasks[0].progressBeforeCompletion === value,
+      '重复保存100%保留原始时间和操作前百分比');
+    s = reducer(JSON.parse(JSON.stringify(s)),{type:'TOGGLE_TODAY',id});
+    assert(!s.todayTasks[0].completed && s.todayTasks[0].progress === value, '重启后撤销还原原值或未设置');
+  }
+}
+
+{
+  let state = reducer(fresh(), {type:'ADD_TASK', section:'today', text:'明天确认车次'});
+  const id = state.todayTasks[0].id;
+  const edit = Object.assign(new model.AppAction('EDIT_TASK'), {
+    section:'today', id, text:'改签车次', progress:40
+  });
+  state = reducer(state, edit);
+  const move = Object.assign(new model.AppAction('MOVE_TASK'), {
+    id, to:'future', toIndex:0, dueDate:'2026-08-25'
+  });
+  const validate = (source, action) => engine.validateScheduleAction(source, action);
+  assert(!validate(state, move), '拖入未来的日期有效');
+  assert(validate(reducer(state, {type:'ROLLOVER_TO',key:'2026-08-25'}), move).includes('日期已变化'),
+    '移动确认跨日后拒绝过期的未来截止日');
+  state = reducer(state, move);
+  assert(validate(state, edit).includes('列表已变化') && !state.todayTasks.length && state.futureTasks.length===1,
+    '日程跨区后拒绝从原分区提交的过时编辑');
+  const completed = reducer(state, {type:'COMPLETE_FUTURE',id});
+  const entry = completed.history[0], archived = entry.tasks[0];
+  const undo = Object.assign(new model.AppAction('RESTORE'), {
+    id, entryDate:entry.date, key:archived.archivedAt, target:'original', section:'future', toIndex:0
+  });
+  const stale = {...undo, key:'2025-01-01T00:00:00.000Z'};
+  assert(validate(completed, stale).includes('已变化') && !reducer(completed, stale).futureTasks.length,
+    '过时的撤销提示无法覆盖后来的归档，即使直接进入 reducer 也不会写回');
+  const restored = reducer(completed, undo);
+  assert(!validate(completed, undo) && restored.futureTasks[0].progress===40 && restored.futureTasks[0].text==='改签车次'
+    && !restored.history.length && validate(restored, undo).includes('已恢复'), '快捷撤销还原进度和正文，双击不重复恢复');
 }
 
 console.log('23) 整组移动、日期工具与归一化容错');
@@ -593,6 +668,72 @@ console.log('25) 未来预览与真实跨日分离、计划日及延期提示');
   assert(engine.taskDelayText(overdue, '2028-03-01', '2028-03-01') === '延期 2 天', '延期按日历天计算，覆盖闰日');
   overdue.completed = true;
   assert(engine.taskDelayText(overdue, '2028-03-01', '2028-03-01') === '', '已完成任务不继续显示延期告警');
+}
+
+console.log('26) 手动排序与真实计划日分离');
+{
+  let s = reducer(fresh(), { type: 'ADD_TASK', section: 'today', text: '昨天未完成' });
+  const id = s.todayTasks[0].id;
+  s = reducer(s, { type: 'ROLLOVER_TO', key: '2026-08-25' });
+  s = reducer(s, { type: 'ADD_TASK', section: 'today', text: '第二条' });
+  s = reducer(s, { type: 'MOVE_TASK', id, to: 'today', toIndex: 1 });
+  assert(s.todayTasks[1].scheduledDate === '2026-08-24' &&
+    engine.taskDelayText(s.todayTasks[1], s.currentDate, s.lastRolloverDate) === '延期 1 天', '当日区排序不重置计划日和延期天数');
+  s = reducer(s, { type: 'ADD_TASK', section: 'future', text: '提前移入', dueDate: '2026-09-02' });
+  const moved = s.futureTasks[0].id;
+  s = reducer(s, { type: 'MOVE_TASK', id: moved, to: 'today', toIndex: 0 });
+  s = reducer(s, { type: 'SELECT_DATE', key: '2026-08-27' });
+  s = reducer(s, { type: 'SELECT_DATE', key: '2026-08-25' });
+  assert(s.todayTasks.some(t => t.id === moved && t.dueDate === '2026-09-02'), '隐藏截止日不把手动移至当日的任务退回未来');
+}
+{
+  let s = reducer(fresh(), { type: 'ADD_TASK', section: 'future', text: '甲', dueDate: '2026-08-31' });
+  s = reducer(s, { type: 'ADD_TASK', section: 'future', text: '乙', dueDate: '2026-08-31' });
+  s = reducer(s, { type: 'EDIT_TASK', id: s.futureTasks[0].id, text: '甲修改', progress: 25, dueDate: '2026-08-31' });
+  assert(s.futureTasks[0].text === '甲修改', '只改正文或进度保留原本的未来手动排序');
+}
+
+console.log('27) 未来改期、过期动作和组移动边界');
+{
+  let s = reducer(fresh(), {type:'ADD_TASK',section:'future',text:'改期',dueDate:'2026-08-29'});
+  const id = s.futureTasks[0].id;
+  s = reducer(s, {type:'ADD_TASK',section:'future',text:'对照',dueDate:'2026-08-27'});
+  s = reducer(s, {type:'EDIT_TASK',id,text:'改早',dueDate:'2026-08-26'});
+  assert(s.futureTasks[0].id === id && s.futureTasks[0].scheduledDate === '2026-08-26', '确实改期时更新计划日并按日期插入');
+  s = reducer(s, { type:'SET_SETTINGS', patch:{ retainCompletedFutureUntilDue:true } });
+  s = reducer(s, {type:'COMPLETE_FUTURE',id});
+  s = reducer(s, {type:'EDIT_TASK',id,text:'完成后改期',dueDate:'2026-08-28'});
+  assert(s.futureTasks[1].id === id && s.futureTasks[1].completed, '保留中改期重新排序且保留完成状态');
+  s = reducer(s, {type:'SELECT_DATE',key:'2026-08-28'});
+  const edit = {type:'EDIT_TASK',id,section:'future',text:'截止日更名',dueDate:'2026-08-28'};
+  assert(!engine.validateScheduleAction(s,edit), '保留模式截止日仍可按原日期提交');
+  s = reducer(s, {...edit,progress:80});
+  assert(!s.futureTasks.length && s.todayTasks.some(t=>t.id===id && !t.completed), '到达截止日的保留项降低进度回到当日');
+  assert(engine.validateScheduleAction(s,edit).includes('列表已变化'), '旧表单不能错区提交');
+  const before = JSON.stringify(s);
+  for (const a of [{type:'SELECT_DATE',key:'2026-08-23'},{type:'ROLLOVER_TO',key:'2026-08-24'},
+    {type:'ADD_TASK',section:'today',text:'  '},{type:'EDIT_TASK',id,text:' '},{type:'EDIT_TASK',id:'missing',text:'x'},
+    {type:'RESTORE',id:'missing',entryDate:'2026-08-23'},{type:'MOVE_TASK',id:'missing',to:'today'},
+    {type:'TOGGLE_TODAY',id:'missing'},{type:'COMPLETE_FUTURE',id:'missing'},
+    {type:'REORDER',section:'today',from:-1,to:1},{type:'IMPORT_TASK'}]) {
+    assert(JSON.stringify(reducer(s,a)) === before, '非法或陈旧动作不破坏状态 ' + a.type);
+  }
+}
+{
+  let s = fresh();
+  for (const group of ['甲','乙','乙']) s = reducer(s,{type:'ADD_TASK',section:'future',text:group,group,dueDate:'2026-08-28'});
+  for (const [group,toIndex] of [['不存在',0],['乙',2],['乙',0]]) {
+    s = reducer(s,{type:'MOVE_GROUP',section:'future',group,toIndex});
+    assert(s.futureTasks.map(t=>t.group).join('') === (group==='乙' && toIndex===0 ? '乙乙甲' : '甲乙乙'),
+      '未来区整组移动区分空组、组内落点与移至首位');
+  }
+  const plain = reducer(fresh(), {type:'ADD_TASK',section:'today',text:'恢复到预览日'});
+  const id = plain.todayTasks[0].id;
+  let old = reducer(reducer(plain,{type:'TOGGLE_TODAY',id}),{type:'END_DAY'});
+  old = reducer(old,{type:'SELECT_DATE',key:'2026-08-28'});
+  old = reducer(old,{type:'RESTORE',entryDate:'2026-08-24',id,target:'today'});
+  old = reducer(old,{type:'SELECT_DATE',key:'2026-08-25'});
+  assert(old.futureTasks[0]?.id === id && old.futureTasks[0].dueDate === '2026-08-28', '恢复到预览日后返回今天不会丢失未来计划日期');
 }
 
 console.log(`\n结果: ${passed} 通过, ${failed} 失败`);

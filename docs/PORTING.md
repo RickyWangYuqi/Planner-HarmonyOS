@@ -1,6 +1,6 @@
 # 序笺 · 桌面功能移植说明
 
-> 阅读范围：前部功能、模型和业务规则已按现行代码核对；“工程验证与限制”及按日期追加的章节保留当轮事实，旧测试数量、截图与产物不代表当前 HEAD。现行功能见 [README](../README.md)，维护调用链见 [交接文档](../交接文档.md)。
+> 阅读范围：本文记录移植时的功能、模型和业务规则；“工程验证与限制”及按日期追加的章节保留当轮事实，旧测试数量、截图与产物不代表当前 HEAD。现行功能见 [README](../README.md)，维护调用链见 [交接文档](../交接文档.md)。
 
 本说明依据 `Planer` 的 README、AGENTS、design-qa、React 页面与组件、reducer、lib/data、store、Tauri 源码及业务测试整理。源码、资源、文档改动限定在 `PlanerHarmony`，未改动桌面 Planer 源码。移植初稿日期：2026-10-16；现行说明核对日期：2026-11-08。
 
@@ -66,7 +66,7 @@
 
 动作通过 `new AppAction(type)` 构造。`group/startDate/dueDate/progress` 为可选字段：`undefined` 表示保留，`null` 表示清除。`SET_SETTINGS` 提交完整 Settings；`REORDER` 使用 `from` 与 `toIndex`；`MOVE_TASK` 的 `to` 表示 `today/future`，`toIndex` 为移除源任务后的目标数组位置。`MOVE_GROUP.toIndex` 则是移除整组前的数组边界。
 
-打卡完整字段和迁移入口见 [CheckInModel.ets](../entry/src/main/ets/model/CheckInModel.ets) / [CheckInEngine.ets](../entry/src/main/ets/model/CheckInEngine.ets)；字段维护契约见 [交接文档](../交接文档.md)。
+打卡完整字段和迁移入口见 [CheckInModel.ets](../entry/src/main/ets/model/CheckInModel.ets) / [CheckInEngine.ets](../entry/src/main/ets/model/CheckInEngine.ets)；当前维护入口见 [交接文档](../交接文档.md)。
 
 ## 必须保留的业务规则（按现行代码核对）
 
@@ -129,7 +129,7 @@
 | 纯业务回归 | `node scripts/test-engine.mjs`：103 项断言通过，实际 ArkTS 源文件内存转换 |
 | 持久化契约 | `node scripts/test-storage.mjs`：18 项断言通过，实际存储服务 + 内存文件接口模拟 |
 | 编辑提交回归 | `node scripts/test-editor.mjs`：31 项断言通过，真实 TaskEditor 方法 + 实际业务引擎；不验证渲染和触摸 |
-| 拖动回归 | `node scripts/test-drag.mjs`：37 项断言通过，含 240 种边界组合；真实 Index 拖动方法 + 业务引擎 |
+| 拖动回归 | 当轮拖动边界验证：37 项断言通过，含 240 种边界组合；真实 Index 拖动方法 + 业务引擎 |
 | ArkTS | 最终全工程 17 个文件通过，0 error，包含 `@State dropGroup` 修订 |
 | lint | 0 error / 3 warning；组件抽取性能建议，未全局禁用规则 |
 | Hypium Local Test | 本轮 5 pass / 0 failure / 0 error，BUILD SUCCESSFUL |

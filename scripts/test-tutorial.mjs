@@ -86,7 +86,7 @@ assert(resolvedIcon('pause') === 'sys.symbol.pause' && resolvedIcon('play') === 
   resolvedIcon('paused') === 'sys.symbol.pause_circle_fill', '暂停操作、继续操作和已暂停状态使用不同系统符号');
 assert(features.some(item => item.id === 'widget' && item.description.includes('三种尺寸')), '教程包含桌面组件尺寸与操作说明');
 assert(features.some(item => item.id === 'checkin' && item.description.includes('补卡') && item.description.includes('同步到日程')), '教程说明打卡入口、日程联动与补卡');
-assert(features.some(item => item.id === 'checkin-increment' && item.description.includes('1-10') && item.description.includes('第10节') && item.description.includes('点提示开启')), '教程用区间和单编号示例说明一键开启递增');
+assert(features.some(item => item.id === 'checkin-increment' && item.description.includes('1-10') && item.description.includes('第10节') && item.description.includes('在名称下开启')), '教程用区间和单编号示例说明一键开启递增');
 assert(shouldAutoTutorial({version: TUTORIAL_VERSION - 1, status: 'completed'}), '新增打卡说明升级版本后展示一次新版教程');
 assert(!TUTORIAL_FOOTNOTE.includes('自动保存'), '教程底部不再显示本机自动保存');
 features.pop();

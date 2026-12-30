@@ -93,16 +93,18 @@ function makeClass(name, text, appended = '') {
       createAnimator: options => ({ options, play() {}, cancel() { this.cancelled=true; } }),
       getHostContext: () => null,
       getFrameNodeById: id => this.testNodes?.get(id) || null,
+      getMeasureUtils: () => ({measureTextSize: ({textContent,fontSize})=>({width:textContent.length*fontSize*(this.testDensity || 1)})}),
       vp2px: value => value * (this.testDensity || 1), fp2px: value => value * (this.testDensity || 1),
       px2vp: value => value / (this.testDensity || 1),
       postFrameCallback: callback => { (this.testFrames ||= []).push(callback); },
+      postDelayedFrameCallback: (callback,delay) => { this.testFrameDelay=delay; (this.testFrames ||= []).push(callback); },
       getPromptAction: () => ({ showToast: options => { (this.testToasts ||= []).push(options.message); },
         showDialog: options => { this.testDialogOptions=options; return this.testDialogPromise || Promise.resolve({index:0}); } })
     }; }
     ${appended}
   }
   globalThis.ComponentClass=${name};`;
-  const context = vm.createContext({ ...modelApi, console, ScrollHeaderMotion, TouchType, HitTestMode: {Default:'default',None:'none'},
+  const context = vm.createContext({ ...modelApi, ...model('../components/ToggleGuard'), console, ScrollHeaderMotion, TouchType, HitTestMode: {Default:'default',None:'none'},
     DismissReason: { PRESS_BACK: 0, SLIDE_DOWN: 3 },
     display: { getDefaultDisplaySync() { if (displayFailure) throw new Error('Display unavailable'); return { refreshRate: 60, supportedRefreshRates: displayRates }; } },
     Date: class extends Date { static now() { return now; } },
@@ -112,7 +114,10 @@ function makeClass(name, text, appended = '') {
     LensReflection: class { update() {} refresh(_ui,style) { this.style=style; } clear() {} },
     SizeLens: class { constructor(labels) { this.labels=labels; } },
     ThemeColorMode: {DARK:true}, blendColor:model('../theme/CardAppearance').blendColor,
+    Curve:{ EaseInOut:'ease-in-out' },
     Palette: class {}, Scroller: class {
+      offset() { return {xOffset:0,yOffset:this.y??0}; }
+      scrollTo(options) { (this.targets ||= []).push(options); }
       scrollBy(x,y) { (this.calls ||= []).push([x,y]); }
       scrollToIndex(index,smooth,align) { (this.indexCalls ||= []).push({index,smooth,align}); }
     },
@@ -167,25 +172,27 @@ const materialGroups = [...modalBody.matchAll(/\.renderGroup\((.+)\)/g)].map(val
 const detailAccess = modalBody.match(/\.accessibilityLevel\((.+)\)/)?.[1];
 const detailHit = modalBody.match(/\.hitTestBehavior\((.+)\)/)?.[1];
 const editorOffset = modalBody.match(/\.translate\(\{ x: (this\.selectedId[^\n]+) \}\)/)?.[1];
-if (detailTitles.length!==2 || !detailAccess || !detailHit || !editorOffset) throw new Error('缺少真实详情标题、隐藏条件或新建编辑转场');
+if (detailTitles.length!==3 || !detailAccess || !detailHit || !editorOffset) throw new Error('缺少真实详情标题、日期换行、隐藏条件或新建编辑转场');
 const overview=viewSource.slice(viewSource.indexOf('@Builder private overview('),viewSource.indexOf('@Builder private detailHeader('));
 const listFrameChain=overview.match(/\}\s*(\.width\([^)]*\)(?:\s*\.\w+\([^)]*\))*\.id\('checkin-plan-lists'\))/)?.[1];
 if(!listFrameChain)throw new Error('缺少列表实际外框属性链');
-const timelineBuilder=viewSource.slice(viewSource.indexOf('@Builder private timelineList('),viewSource.indexOf('@Builder private manageButtonContent('));
+const timelineBuilder=source('CheckInBackfill');
 const view = makeClass('CheckInView', viewSource, `
   materialGroupsFromView() { return [${materialGroups.join(',')}]; }
   detailTitleFromView() { return ${detailTitles[0]}; }
   detailSubtitleFromView() { return ${detailTitles[1]}; }
+  detailStartFromView() { return ${detailTitles[2]}; }
   detailAccessFromView() { return ${detailAccess}; }
   detailHitFromView() { return ${detailHit}; }
   editorOffsetFromView() { return ${editorOffset}; }
+  panelStateFromView(open) { ${callback(viewSource,'onOptionsChange: (open: boolean): void => {')} }
+  registerTimelineReturn(restore) { ${callback(viewSource,'onTimelineReturn: (restore: (() => void) | undefined): void => {')} }
   listFrameFromView() {
     const frame={}; const attributes={width(value){frame.width=value;return attributes;},clip(value){frame.clip=value;return attributes;},
       id(value){frame.id=value;return attributes;}};
     attributes${listFrameChain};return frame;
   }
   listResizeFromView(_old,size) { ${callback(overview,'.onSizeChange((_old: SizeOptions, size: SizeOptions): void => {')} }
-  timelineOptionsFromView() { return ${argumentsOf(timelineBuilder,'List({')[0]}; }
 `);
 const toggle = makeClass('CheckInToggleButton', toggleSource, `
   touchFromView(event) { ${callback(toggleSource,'.onTouch((event: TouchEvent): void => {')} }
@@ -865,6 +872,32 @@ console.log('2) 实际拖动回调、取消、尺寸变化和迟到回调');
 }
 console.log('3) 实际页面导航、滚动控制器和过期焦点任务');
 {
+  const v=newView();v.openDetail(v.data.checkIns[0]);
+  v.detailTextWidth=240;
+  assert(v.detailSubtitleFromView()==='每天 · 10月27日起','同年日期随频率显示，省略年份');
+  v.data.checkIns[0].startDate='2025-11-28';v.detailTextWidth=75;
+  assert(v.detailSubtitleFromView()==='每天' && v.detailStartFromView()==='2025年11月28日起' &&
+    v.splitStartLabel(),'跨年日期保留年份，空间不足时把整段日期移到下一行');
+  v.data.checkIns[0].frequency='monthly';v.data.checkIns[0].monthDays=[1,4,8,12,15,19,20,24,26,30,31];
+  v.detailTextWidth=165;v.testDensity=3;
+  assert(v.splitStartLabel() && v.detailSubtitleFromView().endsWith('31 日') &&
+    v.detailStartFromView()==='2025年11月28日起','月频率较长时保留频率和完整日期');
+  v.detailTextWidth=620;
+  assert(!v.splitStartLabel() && v.detailSubtitleFromView().endsWith(' · 2025年11月28日起'),'大屏重新测量后合并副标题');
+}
+{
+  for(const later of [false,true]){
+    const v=newView(); const item=v.data.checkIns[0];
+    if(later)item.startDate='2027-01-03';
+    v.createdPlanId=item.id;const calls=[];
+    v.revealSection=(id,editor)=>calls.push({id,editor,all:v.showAll});
+    v.sheetDisappeared();v.sheetDisappeared();
+    assert(v.showAll===later && calls.length===1 && calls[0].all===later &&
+      calls[0].id==='checkin-card-a' && !calls[0].editor,
+      later?'非今日计划创建后先切到全部计划再定位，仅一次':'今日新建计划留在今天且只定位一次');
+  }
+}
+{
   const v=newView();const before=JSON.stringify(v.data);
   assert(!v.showAll, '页面首次展示今天列表');
   v.switchList(true);const forward=v.listTransition();
@@ -897,7 +930,7 @@ console.log('3) 实际页面导航、滚动控制器和过期焦点任务');
   v.editorItem.name='未保存';v.backToDetail();
   assert(v.modal==='detail' && v.selected().name==='计划A' && v.sheetShown, '编辑返回详情不关闭弹层也不保存草稿');
   const controllers=[];
-  for(const modal of ['detail','editor','backfill','range']){v.showModal(modal);controllers.push(v.activeScroller());}
+  for(const modal of ['detail','editor','timeline','range']){v.showModal(modal);controllers.push(v.activeScroller());}
   assert(new Set(controllers).size===4, '常驻详情与三个二级内容不共享滚动控制器');
   v.sheetActive=true;v.focusedInput='old-field';v.scheduleFocusedInputScroll();
   const version=v.focusScrollVersion;let measurements=0;v.ensureFocusedInputVisible=()=>{measurements++;};
@@ -929,7 +962,7 @@ console.log('4) 等待确认期间更换条目不会把旧确认应用到新条�
 console.log('5) 实际半模态关闭拦截区分系统返回与直接关闭');
 {
   let valid=true;
-  for(const modal of ['editor','backfill','range']) {
+  for(const modal of ['editor','timeline','range']) {
     const v=newView();v.openDetail(v.data.checkIns[0]);v.showModal(modal);let dismisses=0;
     v.dismissSheet({reason:0,dismiss:()=>{dismisses++;}});
     valid=valid && v.modal==='detail' && v.sheetShown && v.selectedId==='a' && dismisses===0;
@@ -966,7 +999,7 @@ console.log('6) 新建与二级编辑分开转场，导航清理按钮按压');
   v.buttonTouch('checkin-edit',{type:TouchType.Down});let stateAtAction='unset';
   v.tapButton(()=>{stateAtAction=v.pressedButton;v.backToDetail();});
   assert(stateAtAction==='' && v.modal==='detail','管理按钮执行页面切换前同步清理按压状态');
-  v.buttonTouch('checkin-backfill',{type:TouchType.Down});v.showModal('backfill');
+  v.buttonTouch('checkin-backfill',{type:TouchType.Down});v.showModal('timeline');
   assert(v.pressedButton==='','非按钮路径切换二级页面也清空旧按压');
 }
 console.log('6a) 动画生命周期、退场保留和迟到帧隔离');
@@ -1048,10 +1081,25 @@ console.log('7) 打卡切换按钮真实触摸回调不依赖 Up 才复位');
   assert(button.pressed && callbacks===0, '未来已完成按钮允许按压，触摸本身不提前执行撤销');
   button.clickFromView();button.touchFromView({type:TouchType.Up});
   assert(callbacks===1 && !button.pressed, '未来已完成按钮点击提交一次撤销并清理按压，随后释放不重复提交');
+  now+=400;
   button.completed=false;button.touchFromView({type:TouchType.Down});button.clickFromView();
   assert(callbacks===2 && !button.pressed, '同一组件撤销后可再次点击提前打卡');
+  now+=400;
   button.completed=true;button.future=false;button.touchFromView({type:TouchType.Down});button.clickFromView();
   assert(callbacks===3 && !button.pressed, '日期到达当期后继续保持相同撤销交互');
+}
+{
+  const button=new toggle.Class();button.buttonId='checkin-complete-a';let callbacks=0;
+  button.onToggle=()=>{callbacks++;button.completed=!button.completed;};
+  button.clickFromView();now+=311;button.touchFromView({type:TouchType.Down});button.clickFromView();
+  assert(callbacks===1 && button.completed && !button.pressed, '快速双击只完成一次，不能把同一按钮刚显示的撤销也点掉');
+  now+=89;button.clickFromView();
+  assert(callbacks===2 && !button.completed, '连点保护从首次有效点击计时，400 毫秒后可撤销');
+  button.buttonId='checkin-complete-b';button.clickFromView();
+  assert(callbacks===3, '复用组件切换对象可立即操作');
+  now-=500;button.clickFromView();
+  assert(callbacks===4, '系统时钟回拨不会锁住切换按钮');
+  now+=500;
 }
 {
   const button=new toggle.Class();button.historical=true;
@@ -1062,30 +1110,129 @@ console.log('7) 打卡切换按钮真实触摸回调不依赖 Up 才复位');
   assert(button.label()==='补卡' && button.contentTransition().animationOptions.motion==='quick',
     '历史撤销后标签回到补卡并复用快速内部切换动画');
 }
+{
+  for (const quota of [0,3]) for (const paused of [false,true]) {
+    const v=newView();Object.assign(v.data.checkIns[0],{quota,paused});
+    v.openDetail(v.data.checkIns[0]);v.detailScroller.y=80;
+    const management=viewSource.slice(viewSource.indexOf('@Builder private managementSection('),viewSource.indexOf('@Builder private detailHeader('));
+    assert(management.includes('.bindMenu(this.managementSection()') && management.includes('checkin-edit') &&
+      management.includes('checkin-pause-resume') && management.includes('checkin-end'),
+      '原生管理菜单保留编辑、暂停恢复和结束，次数 '+quota+'，暂停 '+paused);
+    v.editSelected();v.backToDetail();
+    assert(!v.testActions.length && !v.detailScroller.targets && !v.detailScroller.calls && v.detailScroller.y===80,
+      '从管理菜单编辑后返回，不提交、不移动详情列表');
+  }
+}
+{
+  const v=newView();v.openNew();v.sheetActive=true;v.testDensity=2;
+  v.sheetAreaKnown=true;v.sheetBottomVp=800;v.testNodes=new Map();
+  v.sheetWindow={getWindowProperties:()=>({windowRect:{height:1600}}), off(){}};
+  v.keyboardListener(480);
+  assert(v.sheetInset(false)===240 && !v.sheetInset(true), '名称输入时主表单响应键盘高度');
+  v.panelStateFromView(true); v.keyboardListener(600);
+  assert(!v.sheetInset(false) && v.sheetInset(true)===300 && v.editorOptionsOpen, '步长或目标数字键盘只移动二级面板，主表单不重复避让');
+  v.keyboardListener(0);v.panelStateFromView(false);v.keyboardListener(520);
+  assert(!v.editorOptionsOpen && v.sheetInset(false)===260 && !v.sheetInset(true), '关闭二级面板后主表单仍能正常响应键盘');
+  v.panelStateFromView(true);v.stopKeyboardObserver();
+  assert(!v.editorOptionsOpen && !v.sheetActive && !v.keyboardInset, '主表单退场清理二级面板键盘状态');
+}
+{
+  const v=newView();v.openNew();v.sheetActive=true;v.testDensity=2;v.safeTop=30;v.safeBottom=10;
+  const node=(y,h)=>({isAttached:()=>true,getPositionToWindowWithTransform:()=>({y}),getMeasuredSize:()=>({height:h*2})});
+  v.testNodes=new Map([['checkin-editor-scroll',node(100,600)],['checkin-editor-scroll-header',node(100,68)],
+    ['checkin-rule-section',node(500,300)],['checkin-overview-scroll',node(0,780)],['checkin-card-a',node(800,120)]]);
+  const frame=()=>v.testFrames.shift().callback();
+  const show=(id='checkin-rule-section')=>{v.revealSection(id,true);frame();};
+  const s=v.editorScroller;s.y=80;show();
+  const first=s.targets[0];
+  assert(v.testFrameDelay>0 && v.testFrameDelay<=120 && first.yOffset===188 && first.animation.curve==='ease-in-out' && first.animation.duration>=200 &&
+    first.animation.duration<=340 && !first.animation.canOverScroll && !s.calls,
+    '已滚动的编辑页在原偏移上只补足 108vp，使用有时长的动画且不越界');
+  v.revealingEditor=false;
+  v.testNodes.set('checkin-rule-section',node(200,300));show();
+  assert(s.targets.length===1,'整个选择区已可见时不打断阅读');
+  v.testNodes.set('checkin-rule-section',node(250,650));show();
+  assert(s.targets[1].yOffset===154,'窄窗口放不下完整设置时从标题下开始展示');
+  v.revealingEditor=false;
+  v.testNodes.set('checkin-date-section',node(290,375));
+  v.testNodes.set('checkin-editor-footer',node(620,80));
+  v.keyboardInset=96;show('checkin-date-section');
+  assert(s.targets[2].yOffset===133 && s.targets[2].animation && !v.detailScroller.targets,
+    '日历按实际保存栏上沿避让，不重复扣掉键盘高度，不带动常驻详情');
+  s.y=106;v.cancelReveal();
+  assert(s.targets[3].yOffset===106 && s.targets[3].animation===false,'用户接管时停止在当前帧，没有回弹到旧位置');
+  v.testNodes.set('checkin-date-section',node(140,260));show('checkin-date-section');
+  assert(s.targets[4].yOffset===70,'展开区顶端被标题遮住时只往回滚动必要距离');
+  v.revealingEditor=false;
+  s.y=8;show('checkin-date-section');
+  assert(s.targets[5].yOffset===0,'顶部回滚目标不为负值');
+  v.revealingEditor=false;
+  s.y=80;
+  v.revealSection('checkin-rule-section',true);v.cancelReveal();frame();
+  v.revealSection('checkin-rule-section',true);v.revealSection('checkin-date-section',true);frame();
+  assert(s.targets.length===6,'手动触摸与切换面板都会取消过期定位');
+  frame();assert(s.targets.at(-1).yOffset===44,'相邻两次展开只执行后一次');
+  v.revealingEditor=false;
+  v.testDeferFinish=true;v.setKeyboardInset(40);const early=v.testAnimations.at(-1);
+  v.setKeyboardInset(0);const final=v.testAnimations.at(-1);
+  show('checkin-date-section');early.onFinish();
+  assert(!v.testFrames.length && s.targets.length===7,'键盘连续避让过程中，过时完成回调不定位');
+  v.testNodes.set('checkin-date-section',node(280,360));v.testNodes.set('checkin-editor-footer',node(700,80));
+  final.onFinish();frame();
+  assert(s.targets.length===7,'键盘收起后重新测量，日历已完整可见则不滚动');
+  v.testNodes.set('checkin-date-section',{isAttached:()=>false});show('checkin-date-section');show('missing');
+  v.revealSection('checkin-rule-section',true);v.closeSheet();frame();
+  assert(s.targets.length===7,'脱离视图的节点和离开表单后迟到的定位均无效');
+  v.createdPlanId='a';v.sheetDisappeared();frame();
+  assert(v.overviewScroller.targets[0].yOffset===250 && v.overviewScroller.targets[0].animation && !v.createdPlanId,
+    '新卡片在下方时平滑滚到页签上方且下次关闭不重复定位');
+}
+{
+  const v=newView();v.openNew();v.sheetActive=true;v.testDensity=3;
+  const node=(y,h)=>({isAttached:()=>true,getPositionToWindowWithTransform:()=>({y}),getMeasuredSize:()=>({height:h*3})});
+  v.testNodes=new Map([['checkin-editor-scroll',node(119,648.6)],['checkin-editor-scroll-header',node(119,68)],
+    ['checkin-editor-footer',node(767.6,76)],['checkin-editor-body',node(-70.7,767.5)],['checkin-rule-section',node(396.4,163.6)]]);
+  const s=v.editorScroller;s.y=189.7;
+  const run=(id='checkin-rule-section')=>{v.revealSection(id,true,true);v.testFrames.shift().callback();};
+  run();
+  assert(s.targets.length===1 && Math.abs(s.targets[0].yOffset-118.9)<0.01 && s.targets[0].animation.duration>=200 &&
+    !s.targets[0].animation.canOverScroll && !v.testFrameDelay,
+    '真机月转周尺寸，标题已可见时仍需平滑回移70.8vp，下一帧启动且只有一个目标');
+  v.revealingEditor=false;s.y=118.9;run('checkin-editor-body');run();
+  assert(s.targets.length===1,'已在周选项自然范围内，定位和收起都不扰动当前偏移');
+  s.y=205;run('checkin-editor-body');
+  assert(s.targets.length===2 && Math.abs(s.targets[1].yOffset-118.9)<0.01,'关闭月历只回到内容末端，不会被拉回表单顶部');
+  v.revealingEditor=false;s.y=189.7;
+  v.testNodes.set('checkin-editor-body',node(-70.7,541));run();
+  assert(!s.targets[2].yOffset && s.targets[2].animation,'短表单完全放得下时平滑回到零');
+  v.revealingEditor=false;s.y=145;
+  v.testNodes.set('checkin-editor-body',node(-26,910));run();
+  assert(s.targets.length===3,'仍能保留滚动位置时，不把每次频率切换都变成滚动');
+}
 console.log('8) 三级表单与时间线输入的焦点跟随只滚动本页控制器');
 {
   const v=newView();v.sheetActive=true;v.testDensity=2;
   const node=(top,height)=>({isAttached:()=>true,getPositionToWindowWithTransform:()=>({y:top}),getMeasuredSize:()=>({height:height*2})});
   v.testNodes=new Map([['field',node(180,60)],['checkin-editor-scroll',node(100,100)],
-    ['checkin-backfill-scroll',node(100,100)],['checkin-range-scroll',node(100,100)],['checkin-timeline-list',node(100,100)]]);
-  for(const modal of ['editor','backfill','range']) {
+    ['checkin-range-scroll',node(100,100)],['checkin-timeline-list',node(100,100)]]);
+  for(const modal of ['editor','range']) {
     v.showModal(modal);v.focusedInput='field';v.ensureFocusedInputVisible();
   }
   v.showModal('timeline');v.focusedInput='checkin-timeline-name';v.testNodes.set('checkin-timeline-name',node(180,60));v.ensureFocusedInputVisible();
-  assert([v.editorScroller,v.backfillScroller,v.rangeScroller].every(scroller=>scroller.calls?.length===1 && scroller.calls[0][1]===48) && v.timelineScroller.calls?.[0][1]===72,
-    '编辑、补卡、确认内容与时间线行内补卡分别滚动各自控制器');
+  assert([v.editorScroller,v.rangeScroller].every(scroller=>scroller.calls?.length===1 && scroller.calls[0][1]===48) && v.timelineScroller.calls?.[0][1]===72,
+    '编辑、确认内容与时间线行内补卡分别滚动各自控制器，输入时保留提交操作空间');
   assert(!v.detailScroller.calls && !v.overviewScroller.calls,'焦点跟随不移动常驻详情和背景列表');
   v.blurInput('checkin-timeline-name');v.ensureFocusedInputVisible();
   assert(!v.detailScroller.calls,'返回详情清空输入焦点后不继续滚动');
 }
 {
-  const v=newView();v.openDetail(v.data.checkIns[0]);v.sheetActive=true;v.focusedInput='checkin-timeline-name';
+  const v=newView();v.openDetail(v.data.checkIns[0]);v.openTimeline();v.sheetActive=true;v.focusedInput='checkin-timeline-name';
   const node=(top,height)=>({isAttached:()=>true,getPositionToWindowWithTransform:()=>({y:top}),getMeasuredSize:()=>({height})});
-  v.testNodes=new Map([['checkin-detail-scroll',node(100,220)],['checkin-timeline-name',node(350,48)]]);
-  v.ensureFocusedInputVisible();
-  assert(v.detailScroller.calls?.at(-1)[1] > 0,'预览补卡输入只滚动详情页');
-  assert(!v.timelineScroller.calls,'预览没有内部滚动列表');
-  v.blurInput('checkin-timeline-name');timers.flush();
+  v.testNodes=new Map([['checkin-timeline-list',node(100,220)],['checkin-timeline-name',node(350,48)]]);
+  v.scheduleFocusedInputScroll();v.requestBack();
+  for (const frame of v.testFrames || []) frame.callback();
+  timers.flush();
+  assert(!v.detailScroller.calls && !v.timelineScroller.calls,'退出月历后过期的焦点调整不能移动详情或时间线');
 }
 {
   const v=newView();v.openDetail(v.data.checkIns[0]);v.showModal('editor');v.sheetActive=true;v.focusedInput='field';
@@ -1098,44 +1245,54 @@ console.log('8) 三级表单与时间线输入的焦点跟随只滚动本页控�
   assert(v.editorScroller.calls.at(-1)[1]===34,'标题覆盖只抬高上界，不向下扩大键盘场景的可见底边');
   v.blurInput('field');timers.flush();
 }
-console.log('9) 时间线实际列表参数、加载历史锚点与过期帧隔离');
+console.log('9) 时间线月历、跨月漏打导航及返回位置');
+{
+  for(const system of [false,true]){
+    const v=newView();v.openDetail(v.data.checkIns[0]);v.openTimeline();
+    let restores=0, exits=0;
+    v.draftGuard={request(_ctx,_palette,leave){exits++;leave();}};
+    v.registerTimelineReturn(()=>{restores++;});
+    const back=()=>system?v.dismissSheet({reason:0,dismiss:()=>{throw Error('误关半模态');}}):v.requestBack();
+    back();
+    assert(v.modal==='timeline' && restores===1 && !exits && !v.returnWithinTimeline,
+      (system?'系统':'标题')+'返回先恢复原月历，不中断草稿');
+    back();
+    assert(v.modal==='detail' && restores===1 && exits===1 && v.sheetShown,
+      (system?'系统':'标题')+'再次返回经过草稿检查再回详情');
+  }
+}
 {
   const v=newView();const older=modelApi.addDays(v.today(),-100);
   for(const item of v.data.checkIns)item.startDate=older;
-  v.openDetail(v.data.checkIns[0]);
-  const options=v.timelineOptionsFromView();const ordered=v.orderedTimeline();
-  assert(options.scroller===v.timelineScroller && options.initialIndex===ordered.findIndex(record=>record.key===v.today())+1,
-    'List实际挂载时间线专用控制器，初始索引含历史入口并定位今天');
-  assert(timelineBuilder.includes('scrollBackward: NestedScrollMode.SELF_ONLY') && v.previewTimeline().length<=3 &&
-    v.previewTimeline().some(r=>r.key===v.today()),'独立列表无需嵌套滚动，预览限相邻周期');
-  v.showModal('timeline');
-  const anchor=v.selectedTimeline.at(-1).key;const originalLength=v.selectedTimeline.length;const before=JSON.stringify(v.data);
-  v.moreTimelineHistory();const pending=v.testFrames.at(-1);pending.callback();
+  v.openDetail(v.data.checkIns[0]);v.detailScroller.y=96;
+  const before=JSON.stringify(v.data);
+  assert(v.selectedStats.missedDates.length===100 && v.selectedStats.missedDates[0]===older &&
+    v.adjacentPeriods().length<=3,'漏打日覆盖全部历史，近期预览不创建整段历史列表');
+  v.openTimeline();
+  assert(v.modal==='timeline' && v.recordKey===v.today() && v.activeScroller()===v.timelineScroller &&
+    timelineBuilder.includes('scrollBackward: NestedScrollMode.SELF_ONLY') && timelineBuilder.includes('Scroll(this.scroller)'),
+    '月历定位今天，独立滚动且不会带动详情');
   let dismissed=false;v.dismissSheet({reason:3,dismiss:()=>{dismissed=true;}});
-  assert(!dismissed && v.modal==='timeline','列表下拉不会关闭时间线');
-  const restored=v.timelineScroller.indexCalls?.at(-1);
-  assert(v.selectedTimeline.length>originalLength && restored.index===v.orderedTimeline().findIndex(record=>record.key===anchor)+1 && restored.smooth===false && restored.align==='start',
-    '加载更早记录后下一帧回到原最早记录，补入记录不会把阅读位置移到最开头');
-  assert(JSON.stringify(v.data)===before, '加载与滚动历史只修改派生列表，不修改持久数据');
-}
-{
-  const v=newView();for(const item of v.data.checkIns)item.startDate=modelApi.addDays(v.today(),-100);
-  v.openDetail(v.data.checkIns[0]);v.showModal('timeline');v.moreTimelineHistory();const pending=v.testFrames.at(-1);
-  v.openDetail(v.data.checkIns[1]);pending.callback();
-  assert(!v.timelineScroller.indexCalls, '加载历史期间切换计划后，旧帧不能滚动新计划同日期记录');
-  v.moreTimelineHistory();const inDetail=v.testFrames.at(-1);v.showModal('backfill');inDetail.callback();
-  assert(!v.timelineScroller.indexCalls, '进入补卡子页后旧列表帧不移动底层详情');
-  v.backToDetail();v.moreTimelineHistory();const beforeClose=v.testFrames.at(-1);v.closeSheet();beforeClose.callback();
-  assert(!v.timelineScroller.indexCalls, '关闭弹层后未提交的时间线帧不再执行滚动');
+  assert(!dismissed && v.modal==='timeline','月历内下拉不会关闭时间线');
+  for(const frame of v.testFrames || [])frame.callback();
+  v.backToDetail();
+  assert(v.detailScroller.y===96 && JSON.stringify(v.data)===before,'打开月历再返回维持详情阅读位置且不修改数据');
+  v.openTimeline(older);
+  assert(v.recordKey===older && v.modal==='timeline','从详情指定日期可打开 60 条以前的历史');
+  v.openDetail(v.data.checkIns[1]);
+  assert(!v.recordKey && !v.timelineScroller.indexCalls, '切换计划清除旧日期，不再有加载历史后的延迟定位');
+  assert(!timelineBuilder.includes('CHECKIN_RESUME') && !timelineBuilder.includes('CHECKIN_PAUSE') &&
+    !timelineBuilder.includes('CHECKIN_END') && !timelineBuilder.includes('CHECKIN_SAVE'),
+    '时间线仅处理选中日期，不能改计划或暂停、恢复计划');
 }
 console.log('10) 材质容器内容回调必须绑定显式 Builder，避免空分支运行时链式调用');
-// 用 TypeScript 词法/语法树检查实际属性回调。不能用“源码含 emptyHistory”代替绑定验证：
+// 用 TypeScript 词法/语法树检查实际属性回调。不能用“源码含 timelinePreview”代替绑定验证：
 // 在普通箭头回调中 Text(...).fontSize(...) 会被当成普通调用，ArkTS 静态检查仍可能放行。
 function materialContentBindings(text, filename) {
   const builders=new Set([...text.matchAll(/@Builder\s+(?:(?:private|public|protected)\s+)?(\w+)\s*\(/g)].map(value=>value[1]));
   const bindings=[];const issues=[];
   // 从每个实际调用起点单独扫描，避免整份 ArkUI 文件中的模板字符串需要 parser 重扫而跳过后续调用。
-  for(const match of text.matchAll(/\b(MaterialSection|MaterialButtonScope)\s*\(/g)) {
+  for(const match of text.matchAll(/\b(MaterialSection|MaterialButtonScope|SheetMaterialSurface)\s*\(/g)) {
     const scanner=ts.createScanner(ts.ScriptTarget.Latest,true,ts.LanguageVariant.Standard,text.slice(match.index));
     let depth=0;let end=0;
     while(true) {
@@ -1172,15 +1329,20 @@ function arktsFiles(directory) {
   const audits=arktsFiles(path.join(root,'entry/src/main/ets')).map(filename=>materialContentBindings(readFileSync(filename,'utf8'),filename));
   const bindings=audits.flatMap(value=>value.bindings);const issues=audits.flatMap(value=>value.issues);
   assert(bindings.length>0 && issues.length===0,'全部 '+bindings.length+' 个材质容器内容回调均调用本组件显式 Builder'+(issues.length?'：'+issues.join('; '):''));
-  const empty=bindings.find(value=>value.filename.endsWith('CheckInView.ets') && value.targets.includes('emptyHistory'));
-  assert(!!empty && empty.targets.length===1,'空历史 MaterialSection 的实际 content 只绑定 emptyHistory Builder');
-  let invoked=0;const owner={emptyHistory(){invoked++;}};
+  const settings=bindings.find(value=>value.filename.endsWith('CheckInEditor.ets') && value.targets.includes('optionsContent'));
+  assert(!!settings && settings.targets.length===1,'打卡二级面板由显式 Builder 创建');
+  const inlineSheet=source('CheckInEditor').replace('this.optionsContent();','CheckInOptions({});');
+  assert(materialContentBindings(inlineSheet,'CheckInEditor.ets').issues.length===1,
+    '拦截在半模态普通回调中直接调用组件构造器导致的真机退出');
+  const empty=bindings.find(value=>value.filename.endsWith('CheckInView.ets') && value.targets.includes('timelinePreview'));
+  assert(!!empty && empty.targets.length===1,'近期预览 MaterialSection 的实际 content 只绑定 timelinePreview Builder');
+  let invoked=0;const owner={timelinePreview(){invoked++;}};
   const factory=vm.runInNewContext('(function(){return ('+empty.callback+');})');factory.call(owner)();
-  assert(invoked===1,'直接执行真实空历史内容回调只调用 Builder，不执行未绑定的 Text 链');
+  assert(invoked===1,'直接执行真实近期预览内容回调只调用 Builder，不执行未绑定的 Text 链');
   const inline=viewSource.replace(empty.callback,"() => { Text('暂无记录').fontSize(14); }");
   assert(materialContentBindings(inline,'inline-regression.ets').issues.length>0,
     '在内存中恢复旧的内联 Text 链时，绑定检查能实际拦截该回归');
-  const unbound=viewSource.replace('@Builder private emptyHistory()', 'private emptyHistory()');
+  const unbound=viewSource.replace('@Builder private timelinePreview()', 'private timelinePreview()');
   assert(materialContentBindings(unbound,'unbound-regression.ets').issues.length>0,
     '移除被调用方法的 Builder 装饰器也会被检查拦截');
 }

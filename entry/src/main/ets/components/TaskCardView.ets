@@ -4,6 +4,7 @@ import { Palette } from '../theme/Theme';
 import { Materials, Motion } from '../theme/Appearance';
 import { IconButton } from './IconButton';
 import { PlanerIcon } from './PlanerIcon';
+import { ToggleGuard } from './ToggleGuard';
 
 // 列表与跟手浮层共用同一张卡片，拖动手势、定位及透明度交由宿主统一处理。
 @Component
@@ -13,6 +14,7 @@ export struct TaskCardView {
   @Prop showNumber: boolean = false;
   @Prop showDefaultProgress: boolean = false;
   @Prop showDates: boolean = false;
+  @Prop retainCompletedFutureUntilDue: boolean = false;
   @Prop viewedDate: string = '';
   @Prop realDate: string = todayKey();
   @Prop palette: Palette = new Palette();
@@ -20,9 +22,21 @@ export struct TaskCardView {
   @Prop preview: boolean = false;
   onToggle: () => void = (): void => {};
   onEdit: () => void = (): void => {};
+  private toggleGuard: ToggleGuard = new ToggleGuard();
+
+  private toggleTask(): void {
+    if (this.toggleGuard.accept(this.task.id, Date.now())) this.onToggle();
+  }
 
   private delayLabel(): string {
     return taskDelayText(this.task, this.viewedDate || this.realDate, this.realDate);
+  }
+
+  private toggleLabel(): string {
+    const retain = this.retainCompletedFutureUntilDue && this.task.dueDate && this.task.dueDate >= this.realDate;
+    const early = !this.task.completed && this.task.scheduledDate && this.task.scheduledDate > this.realDate && this.task.dueDate;
+    if (!this.task.completed && (this.showDates || early) && !retain) return '完成并归入历史，' + this.task.text;
+    return (this.task.completed ? '标记为未完成，' : '标记为完成，') + this.task.text;
   }
 
   private showProgress(): boolean {
@@ -69,8 +83,8 @@ export struct TaskCardView {
         .border({ width: 1.5, color: this.task.completed ? this.palette.accent : this.palette.textFaint, radius: 8 })
         .margin({ left: 4, right: 8 }).padding(0)
         .responseRegion({ x: -8, y: -8, width: 44, height: 44 })
-        .accessibilityText(this.task.completed ? '标记为未完成' : '标记为完成')
-        .id((this.preview ? 'preview-check-' : 'check-') + this.task.id).onClick(() => this.onToggle())
+        .accessibilityText(this.toggleLabel())
+        .id((this.preview ? 'preview-check-' : 'check-') + this.task.id).onClick(() => this.toggleTask())
       if (this.showNumber) {
         Text(this.order.toString()).fontSize(12).fontColor(this.palette.textSoft)
           .textAlign(TextAlign.Center).width(22).height(22).backgroundColor(this.palette.panel2).borderRadius(6)
@@ -96,7 +110,9 @@ export struct TaskCardView {
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start).padding({ left: 3 })
       Row() {
-        IconButton({ icon: 'edit', label: '编辑日程', palette: this.palette, onTap: () => this.onEdit() })
+        IconButton({ icon: this.task.checkInId ? 'calendar' : 'edit',
+          label: this.task.checkInId ? '查看打卡计划' : '编辑日程',
+          palette: this.palette, onTap: () => this.onEdit() })
       }.id((this.preview ? 'preview-edit-' : 'edit-') + this.task.id)
     }.width('100%').padding({ left: 8, right: 2, top: 3, bottom: 3 })
       .backgroundColor(Materials.fallback(this.palette)).borderRadius(16)

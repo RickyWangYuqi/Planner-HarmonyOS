@@ -59,14 +59,15 @@ function load(relative) {
 const { Task, AppAction } = load('model/PlanerModel');
 const { freshData, reduce, todayKey, realDateOf } = load('model/PlanerEngine');
 const source = readFileSync(path.join(base, 'pages/Index.ets'), 'utf8');
-const names = ['dispatch', 'restoreAnchor', 'applyPendingAnchor', 'nearTodayBottom', 'todayViewportHeight'];
+const names = ['dispatch', 'clearArchiveUndo', 'offerArchiveUndo', 'undoRecentArchive', 'restoreAnchor', 'applyPendingAnchor', 'nearTodayBottom', 'todayViewportHeight'];
 const methods = names.map(name => source.match(new RegExp('^  private ' + name + '\\([^]*?\\n  \\}', 'm'))?.[0] || (() => { throw new Error(name); })()).join('\n');
 const timers = [];
 // 方法保留真实闭包依赖，用隔离上下文注入框架。
 const output = ts.transpileModule(`class Harness { ${methods} }; exports.Harness=Harness;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2021 } }).outputText;
-const sandbox = { exports: {}, AppAction, Task, reduce, todayKey, realDateOf, Motion: { spring: () => ({}), theme: () => ({}) },
-  ScrollAlign: { START: 'start' }, setTimeout: fn => { timers.push(fn); return timers.length; } };
+const sandbox = { exports: {}, AppAction, Task, reduce, todayKey, realDateOf,
+  validateScheduleAction: load('model/PlanerEngine').validateScheduleAction, Motion: { spring: () => ({}), theme: () => ({}) },
+  ScrollAlign: { START: 'start' }, clearTimeout: () => {}, setTimeout: fn => { timers.push(fn); return timers.length; } };
 vm.runInNewContext(output, sandbox);
 let passed = 0;
 function assert(condition, message) {
@@ -92,6 +93,13 @@ function fixture() {
 function toggle(page, id) { const action = new AppAction('TOGGLE_TODAY'); action.id = id; page.dispatch(action); }
 function flush() { while (timers.length) timers.shift()(); }
 let page = fixture();
+page.data.todayAnchorId = '已被删除的日程';
+page.restoreAnchor(); flush();
+assert(page.data.todayAnchorId === 'a' && page.saved === 1,'重进主页时废弃失效锚点并按首个未完成项持久化');
+page.data.todayTasks.forEach(task => { task.completed = true; });
+page.restoreAnchor(); flush();
+assert(page.data.todayAnchorId === null && page.saved === 2, '全部完成后移除失效锚点');
+page = fixture();
 assert(page.todayViewportHeight() === 200, '视口像素转换为 vp，不含标题高度');
 assert(!page.nearTodayBottom(), '末项在分区内但被真实列表边缘裁切时仍须定位');
 page.rect.y = 142;
@@ -167,4 +175,10 @@ records = [{ formId: 'season', dimension: '2*4' }];
 await FormSync.sync(context, preview, false);
 assert(calls.at(-1).payload.dateText === load('model/PlanerEngine').formatFull(todayKey()) &&
   preview.currentDate === next.key, '节气卡片按今天展示且不改变主应用的预览日期');
+for (const style of ['list', 'dial']) {
+  preview.settings.cardStyle = style;
+  await FormSync.sync(context, preview, false);
+  assert(calls.at(-1).payload.dateText === load('model/PlanerEngine').formatFull(todayKey()) &&
+    preview.currentDate === next.key, style + ' 主动推送与卡片点击使用相同的真实日期');
+}
 console.log(`自动定位与卡片同步：${passed} 项通过`);

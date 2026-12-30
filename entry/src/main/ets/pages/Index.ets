@@ -1,4 +1,4 @@
-import { exportBackup, selectBackup } from '../services/BackupFile';
+import { BackupFileError, exportBackup, selectBackup } from '../services/BackupFile';
 import { historyCount } from '../model/LocalBackup';
 import { batchPrefix, batchSnapshot, mergeBatch } from '../model/GestureBatch';
 import { batchLink, readBatch } from '../services/GestureBatchLink';
@@ -14,7 +14,7 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { window, KeyboardAvoidMode, FrameCallback, SymbolGlyphModifier } from '@kit.ArkUI';
 import { AppData, AppAction, Task } from '../model/PlanerModel';
-import { freshData, reduce, todayKey, addDays, formatFull, formatRange, normalizeData, realDateOf } from '../model/PlanerEngine';
+import { freshData, reduce, todayKey, addDays, formatFull, formatRange, parseStoredData, realDateOf, validateScheduleAction } from '../model/PlanerEngine';
 import { PlanerStorage } from '../services/PlanerStorage';
 import { FormSync } from '../services/FormSync';
 import { TutorialStorage } from '../services/TutorialStorage';
@@ -23,6 +23,7 @@ import { TutorialProgress, shouldAutoTutorial, closeTutorial } from '../tutorial
 import { Palette, paletteFor } from '../theme/Theme';
 import { IconButton } from '../components/IconButton';
 import { PlanerCalendar } from '../components/CalendarPicker';
+import { DraftGuard } from '../components/DraftGuard';
 import { TaskEditor } from '../components/TaskEditor';
 import { SettingsView } from '../components/SettingsView';
 import { HistoryView } from '../components/HistoryView';
@@ -80,6 +81,8 @@ struct Index {
   @State @Watch('updateGestureProbe') ready: boolean = false;
   @State loadError: string = '';
   @State saveError: string = '';
+  @State private archiveUndo: AppAction | null = null;
+  private archiveTimer: number = -1;
   @State saving: boolean = false;
   @State @Watch('updateGestureProbe') private tutorialShown: boolean = false;
   @State private tutorialEntered: boolean = false;
@@ -95,6 +98,8 @@ struct Index {
   @State private overviewCovered: boolean = false;
   private navigationRevision: number = 0;
   @State private preferenceTitle: string = '';
+  private taskDraft: DraftGuard = new DraftGuard();
+  private checkInDraft: DraftGuard = new DraftGuard();
   @State checkInRequestedId: string = '';
   @State checkInRequestedKey: string = '';
   @State checkInRequestRevision: number = 0;
@@ -115,13 +120,23 @@ struct Index {
       this.gestureProbe.start(this.context, () => sharePlan(this.data, this.sharePlanId), '序笺打卡',
         (text: string) => this.checkInFeedback(text));
     } else if (this.context && this.probePageVisible && this.sheetShown && this.modal === 'edit' && !this.selectedTask.checkInId) {
-      this.gestureProbe.start(this.context, () => shareSchedule(this.selectedTask, this.editorSection), '序笺日程', (text: string) => this.checkInFeedback(text));
+      this.gestureProbe.start(this.context, () => this.selectedScheduleLink(), '序笺日程', (text: string) => this.checkInFeedback(text));
     } else if (this.context && this.ready && this.probePageVisible && this.page === 0 && this.displayedTab === 0 &&
       !this.sheetShown && !this.checkInSheetShown && !this.tutorialShown) {
       this.gestureProbe.start(this.context, () => batchLink(batchSnapshot(this.data)), '序笺日程与打卡',
         (message: string) => this.checkInFeedback(message));
     } else { this.gestureProbe.stop(); }
   }
+
+  private selectedScheduleLink(): string {
+    // 编辑页保持草稿，握拳时只发送当前仍存在的已提交版本。
+    const id = this.selectedTask.id;
+    const today = this.data.todayTasks.find(task => task.id === id);
+    const current = today || this.data.futureTasks.find(task => task.id === id);
+    if (!current || current.checkInId) throw new Error('日程已变化，请返回列表重新选择');
+    return shareSchedule(current, today ? 'today' : 'future');
+  }
+
   @State activeTab: number = 0;
   @State @Watch('updateGestureProbe') displayedTab: number = 0;
   @State editorSection: string = 'today';
@@ -169,8 +184,8 @@ struct Index {
   private saveRevision: number = 0;
   private anchorRevision: number = 0;
   private anchorPending: boolean = false;
-  // 最近一次与磁盘一致的数据快照，用于识别卡片进程写入的变更。
-  private adoptedRaw: string = '';
+  private resolvingSave: boolean = false;
+  private loading: boolean = false;
   @State private paneHeight: number = 0;
   @State private viewportWidth: number = 0;
   @State private wideLayout: boolean = false;
@@ -232,6 +247,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.clearArchiveUndo();
     this.probePageVisible = false;
     this.gestureProbe.stop();
     this.homeTitleMotion.disappear();
@@ -247,6 +263,7 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.clearArchiveUndo();
     this.probePageVisible = false;
     this.gestureProbe.stop();
     this.homeTitleMotion.disappear();
@@ -268,7 +285,7 @@ struct Index {
       return true;
     }
     if (this.sheetShown) {
-      this.closeModal();
+      this.taskDraft.request(this.getUIContext(), this.palette, () => this.closeModal());
       return true;
     }
     if (this.dragId || this.dragIsGroup) {
@@ -285,14 +302,15 @@ struct Index {
   }
 
   private async load(): Promise<void> {
-    if (!this.context) return;
+    if (this.loading || this.ready) return;
+    if (!this.context) this.context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    if (!this.context) { this.loadError = '暂时无法访问本地日程，请重试。'; return; }
+    this.loading = true;
     this.ready = false;
     this.loadError = '';
     try {
       this.data = await this.storage.load(this.context);
-      this.adoptedRaw = JSON.stringify(this.data);
       this.splitRatio = this.data.settings.todayPaneRatio;
-      this.updatePalette();
       this.ready = true;
       this.updatePalette();
       this.checkDate();
@@ -304,13 +322,14 @@ struct Index {
       // 启动时先与桌面卡片对齐一次：卡片可能停在上次退出前的状态。
       this.syncForm();
     } catch (error) {
+      this.ready = false;
       this.loadError = '无法读取本地日程。请重试；原数据文件已保留。';
-    }
+    } finally { this.loading = false; }
   }
 
   // 所有导入由首页的数据所有者串行提交，沿用同一保存队列、备份和桌面卡片刷新。
   private async receiveTransfers(): Promise<void> {
-    if (!this.context || !this.ready || this.importing || !TransferInbox.pending.length) return;
+    if (!this.context || !this.ready || this.importing || this.backupBusy || !TransferInbox.pending.length) return;
     this.importing = true;
     try {
       if (!this.saving && !this.saveError) await this.adoptExternalChange();
@@ -463,7 +482,7 @@ struct Index {
     this.resetDrag();
     // 必须先把卡片进程写进磁盘的改动采纳进来：卡片上完成的未来日程只落在文件里，
     // 若先 checkDate / syncForm，会用内存中的旧状态把文件覆盖回去，卡片随即“复活”已完成项。
-    if (this.saving) { this.foregroundSyncPending = true; return; }
+    if (this.saving || this.saveError) { this.foregroundSyncPending = true; return; }
     if (!await this.adoptExternalChange()) return;
     this.checkDate();
     if (this.ready) this.dispatch(new AppAction('CHECKIN_SYNC'));
@@ -489,21 +508,22 @@ struct Index {
 
   private async adoptExternalChange(): Promise<boolean> {
     if (!this.context || !this.ready) return false;
-    if (this.saving || this.dragId || this.dragIsGroup) return false;
+    if (this.saving || this.saveError || this.dragId || this.dragIsGroup) return false;
     try {
       const revision = this.saveRevision;
       const raw: string = await this.storage.readRaw(this.context);
       if (revision !== this.saveRevision || this.saving) return false;
-      if (!raw) return false;
-      if (raw === this.adoptedRaw) return true;
-      const data: AppData = normalizeData(JSON.parse(raw) as AppData);
-      this.adoptedRaw = raw;
+      if (!raw) throw new Error('文件为空');
+      if (raw === this.storage.snapshot) return true;
+      const data = parseStoredData(raw);
+      this.storage.adopt(raw);
       this.data = data;
       this.splitRatio = data.settings.todayPaneRatio;
       this.updatePalette();
       return true;
     } catch (error) {
       console.warn('外部日程变更无法解析，保留当前状态。');
+      this.checkInFeedback('无法读取最新日程，已保留当前内容');
       return false;
     }
   }
@@ -515,21 +535,56 @@ struct Index {
     this.dispatch(action);
   }
 
-  private dispatch(action: AppAction): void {
-    if (!this.ready) return;
+  private clearArchiveUndo(): void {
+    if (this.archiveTimer >= 0) clearTimeout(this.archiveTimer);
+    this.archiveTimer = -1;
+    this.archiveUndo = null;
+  }
+
+  private offerArchiveUndo(previous: AppData, action: AppAction): void {
+    if (previous.settings.retainCompletedFutureUntilDue) return;
+    const futureIndex = previous.futureTasks.findIndex(task => task.id === action.id);
+    const todayIndex = previous.todayTasks.findIndex(task => task.id === action.id);
+    const task = futureIndex >= 0 ? previous.futureTasks[futureIndex] : previous.todayTasks[todayIndex];
+    if (!task || task.completed || task.checkInId) return;
+    const day = realDateOf(this.data);
+    const archived = this.data.history.find(entry => entry.date === day)?.tasks.find(item => item.id === task.id);
+    if (!archived?.archivedAt) return;
+    this.clearArchiveUndo();
+    const undo = new AppAction('RESTORE');
+    undo.id = task.id; undo.key = archived.archivedAt; undo.entryDate = day;
+    undo.section = futureIndex >= 0 ? 'future' : 'today';
+    undo.toIndex = Math.max(futureIndex, todayIndex);
+    undo.target = 'original';
+    undo.text = archived.text;
+    this.archiveUndo = undo;
+    this.archiveTimer = setTimeout((): void => this.clearArchiveUndo(), 8000);
+  }
+
+  private undoRecentArchive(): void {
+    const action = this.archiveUndo;
+    if (!action) return;
+    this.clearArchiveUndo();
+    if (!this.dispatch(action)) this.checkInFeedback('已撤销完成');
+  }
+
+  // 返回同步校验结果。保存失败时重试落盘，不能再次派发同一业务动作。
+  private dispatch(action: AppAction): string {
+    if (!this.ready) return '日程还未加载完成，请稍后重试';
     // 处理操作发生前的真实跨日；预览未来不能让日历时钟跳过午夜检查。
     if (action.type !== 'ROLLOVER_TO' && todayKey() > realDateOf(this.data)) {
       const elapsed = new AppAction('ROLLOVER_TO');
       elapsed.key = todayKey();
-      this.data = reduce(this.data, elapsed);
+      // 即使后续动作被拒绝，跨日归档也需要落盘。
+      this.dispatch(elapsed);
     }
-    if (action.type.startsWith('CHECKIN_')) {
-      const message = validateCheckInAction(this.data, action);
-      if (message) {
-        this.checkInFeedback(message);
-        return;
-      }
+    const message = action.type.startsWith('CHECKIN_') ? validateCheckInAction(this.data, action) :
+      validateScheduleAction(this.data, action);
+    if (message) {
+      this.checkInFeedback(message);
+      return message;
     }
+    const previous = this.data;
     const previousAnchor = this.data.todayAnchorId;
     const autoBefore = this.data.settings.autoScrollNextOnComplete;
     const first = this.data.todayTasks.find((task: Task): boolean => !task.completed);
@@ -538,24 +593,31 @@ struct Index {
     this.getUIContext().animateTo(action.type === 'SET_SETTINGS' ? Motion.theme() : Motion.spring(), () => {
       this.data = reduce(this.data, action);
     });
+    if (action.type === 'COMPLETE_FUTURE' || action.type === 'TOGGLE_TODAY' ||
+      (action.type === 'EDIT_TASK' && action.progress === 100)) this.offerArchiveUndo(previous, action);
     this.updatePalette();
     this.persist();
     if (advance || previousAnchor !== this.data.todayAnchorId ||
       (!autoBefore && this.data.settings.autoScrollNextOnComplete)) {
       this.restoreAnchor();
     }
+    return '';
   }
 
-  private async persist(): Promise<void> {
+  private async persist(confirmedRaw: string = ''): Promise<void> {
     if (!this.context || !this.ready) return;
     const revision = ++this.saveRevision;
     this.saving = true;
     try {
-      await this.storage.save(this.context, this.data);
+      const merged = await this.storage.save(this.context, this.data, confirmedRaw, !this.restorePending);
       if (revision === this.saveRevision) {
         this.saving = false;
         this.saveError = '';
-        this.adoptedRaw = JSON.stringify(this.data);
+        this.restorePending = false;
+        if (merged) {
+          this.data = merged;
+          this.storage.adopt(JSON.stringify(merged));
+        }
         this.syncForm();
         if (this.foregroundSyncPending) {
           this.foregroundSyncPending = false;
@@ -565,14 +627,50 @@ struct Index {
     } catch (error) {
       if (revision === this.saveRevision) {
         this.saving = false;
-        this.saveError = '自动保存失败，点此重试';
+        this.saveError = this.storage.conflictRaw ? '日程已在其他位置更改，点此处理' : '自动保存失败，点此重试';
+        this.checkInFeedback(this.storage.conflictRaw ? '存在未保存的更改，请在主页处理冲突' : '尚未保存，请在主页或打卡页重试');
       }
     }
   }
 
+  private async retrySave(): Promise<void> {
+    if (this.saving || this.resolvingSave || !this.saveError || !this.context) return;
+    const conflict = this.storage.conflictRaw;
+    if (!conflict) { await this.persist(); return; }
+    this.resolvingSave = true;
+    const revision = this.saveRevision;
+    try {
+      const choice = await this.getUIContext().getPromptAction().showDialog(Materials.confirmation(this.palette, {
+        title: '选择保留的日程版本',
+        message: '本页和本机文件都有更改，无法自动合并。载入文件会放弃本页未保存的修改，保存本页会替换文件中的更改。可取消后先到“我的”导出本页备份。',
+        buttons: [{ text: '取消', color: this.palette.textSoft }, { text: '载入文件', color: this.palette.accent },
+          { text: '保存本页', color: this.palette.danger }]
+      }));
+      if (revision !== this.saveRevision || this.saving) return;
+      if (choice.index === 2) {
+        await this.persist(conflict);
+      } else if (choice.index === 1) {
+        const latest = await this.storage.readRaw(this.context);
+        if (revision !== this.saveRevision || this.saving) return;
+        if (latest !== conflict) { this.checkInFeedback('文件再次变化，请重新处理'); this.storage.conflictRaw = ''; return; }
+        this.data = parseStoredData(latest);
+        this.storage.adopt(latest);
+        this.saveError = '';
+        this.restorePending = false;
+        this.foregroundSyncPending = false;
+        this.splitRatio = this.data.settings.todayPaneRatio;
+        this.updatePalette();
+        this.checkDate();
+        this.dispatch(new AppAction('CHECKIN_SYNC'));
+        this.restoreAnchor();
+      }
+    } catch (_) { this.checkInFeedback('未能处理保存冲突，已保留当前内容'); }
+    finally { this.resolvingSave = false; }
+  }
+
   // 保存成功后把同一份视图数据推给桌面上已添加的卡片；未添加卡片时内部直接返回。
   private syncForm(): void {
-    if (!this.context) return;
+    if (!this.context || !this.ready || this.saving || this.saveError) return;
     const mode: string = this.data.settings.themeMode;
     const dark: boolean = mode === 'dark' || (mode === 'system' && this.systemDark);
     FormSync.sync(this.context, this.data, dark).catch((): void => {
@@ -726,8 +824,23 @@ struct Index {
     return result;
   }
 
+  private finishCheckInRequest(): void {
+    if (!this.checkInRequestedId) return;
+    this.checkInRequestedId = '';
+    this.checkInRequestedKey = '';
+    if (this.page === 1) this.navigate(0);
+  }
+
   private openEditor(section: string, task: Task | null = null): void {
+    if (task && !task.id) { this.checkInFeedback('日程已变化，请返回列表重新选择'); return; }
     if (task && task.checkInId) {
+      const plan = this.data.checkIns.find(item => item.id === task.checkInId);
+      if (!plan || plan.deleted) { this.checkInFeedback('找不到关联的打卡计划'); return; }
+      if (plan.endedDate) {
+        this.openCheckInHistory();
+        this.checkInFeedback('该计划已结束，可在历史打卡中恢复');
+        return;
+      }
       this.checkInRequestedId = task.checkInId;
       // 携带该条日程对应的周期，进入详情后编辑进度只作用于这一期。
       this.checkInRequestedKey = task.checkInKey;
@@ -759,19 +872,21 @@ struct Index {
     const action = new AppAction(historyDate ? 'DELETE_HISTORY_TASK' : 'DELETE_TASK');
     action.id = task.id;
     action.entryDate = historyDate;
-    this.dispatch(action);
-    return true;
+    return !this.dispatch(action);
   }
 
   private async deleteEditingTask(): Promise<void> {
     // 取消确认仍留在编辑页，保留尚未保存的输入。
-    if (await this.confirmDelete(this.selectedTask)) this.closeModal();
+    const task = this.selectedTask;
+    if (await this.confirmDelete(task) && this.selectedTask.id === task.id && this.modal === 'edit') this.closeModal();
   }
 
   private backupBusy: boolean = false;
+  private restorePending: boolean = false;
 
   private async manageBackup(restore: boolean): Promise<void> {
     if (!this.context || !this.ready || this.backupBusy) return;
+    if (this.importing) { this.checkInFeedback('正在接收日程，请稍后重试'); return; }
     this.backupBusy = true;
     try {
       if (!restore) {
@@ -794,6 +909,7 @@ struct Index {
         snapshot = reduce(snapshot, rollover);
       }
       snapshot = reduce(snapshot, new AppAction('CHECKIN_SYNC'));
+      this.restorePending = true;
       this.data = snapshot;
       this.splitRatio = snapshot.settings.todayPaneRatio;
       this.updatePalette();
@@ -801,11 +917,16 @@ struct Index {
       await this.persist();
       this.checkInFeedback(this.saveError ? '恢复内容尚未保存，请重试保存' : '备份已恢复');
     } catch (error) {
-      this.checkInFeedback(restore ? '导入未完成，请选择有效的序笺 JSON 备份（最大 64 MB）' : '导出未完成，请检查保存位置和可用空间（最大 64 MB）');
-    } finally { this.backupBusy = false; }
+      this.checkInFeedback(error instanceof BackupFileError ? error.message :
+        (restore ? '导入未完成，请重新选择备份并确认' : '导出未完成，请重试'));
+    } finally {
+      this.backupBusy = false;
+      if (TransferInbox.pending.length) this.receiveTransfers();
+    }
   }
 
   private async clearHistory(): Promise<void> {
+    const membership = this.historyMembership();
     let accepted = false;
     try {
       const result = await this.getUIContext().getPromptAction().showDialog(Materials.confirmation(this.palette, {
@@ -817,7 +938,13 @@ struct Index {
     } catch (error) {
       console.error('打开确认对话框失败：' + String(error));
     }
-    if (accepted) this.dispatch(new AppAction('CLEAR_HISTORY'));
+    if (!accepted) return;
+    this.checkDate();
+    if (membership !== this.historyMembership()) {
+      this.checkInFeedback('历史日程已变化，请重新确认清空范围');
+      return;
+    }
+    this.dispatch(new AppAction('CLEAR_HISTORY'));
   }
 
   private openCheckInHistory(): void {
@@ -863,12 +990,18 @@ struct Index {
       console.error('打开确认对话框失败：' + String(error));
     }
     if (!accepted) return;
+    if (!item.endedDate || !this.data.checkIns.some(plan => plan.id === item.id &&
+      plan.endedDate === item.endedDate && plan.createdAt === item.createdAt)) {
+      this.checkInFeedback('历史打卡已变化，未删除该计划');
+      return;
+    }
     const action = new AppAction('CHECKIN_DELETE');
     action.id = item.id;
     this.dispatch(action);
   }
 
   private async clearCheckInHistory(): Promise<void> {
+    const membership = this.endedPlanMembership();
     let accepted = false;
     try {
       const result = await this.getUIContext().getPromptAction().showDialog(Materials.confirmation(this.palette, {
@@ -880,7 +1013,12 @@ struct Index {
     } catch (error) {
       console.error('打开确认对话框失败：' + String(error));
     }
-    if (accepted) this.dispatch(new AppAction('CHECKIN_CLEAR_ARCHIVE'));
+    if (!accepted) return;
+    if (membership !== this.endedPlanMembership()) {
+      this.checkInFeedback('历史打卡已变化，请重新确认清空范围');
+      return;
+    }
+    this.dispatch(new AppAction('CHECKIN_CLEAR_ARCHIVE'));
   }
 
   // 成员变化时重新绑定可见历史列表，沿用宿主保存的阅读位置。
@@ -922,7 +1060,7 @@ struct Index {
     action.entryDate = this.selectedHistoryDate;
     action.target = this.restoreTarget;
     action.dueDate = this.restoreTarget === 'future' ? this.restoreDate : null;
-    this.dispatch(action);
+    if (this.dispatch(action)) return;
     this.closeModal();
   }
 
@@ -1395,7 +1533,7 @@ struct Index {
 
   private updateFutureTailSpace(): void {
     const bottom = this.futureTop + this.futureHeight;
-    // 已有末尾间隔8、提示行40、底部padding12；仅补遮挡差额并保留8vp安全距离。
+    // 已有末尾间隔8、拖放区40、底部padding12；仅补遮挡差额并保留8vp安全距离。
     const tail = Math.max(0, bottom - this.futureDragBottom(bottom) + 8 - 60);
     if (Math.abs(this.futureTailSpace - tail) > 0.5) this.futureTailSpace = tail;
   }
@@ -1850,13 +1988,23 @@ struct Index {
     this.resetDrag(true);
   }
 
+  private deleteGroupMessage(section: string, group: string): string {
+    const message = '将本区“' + group + '”中的日程移到未分组，日程不会被删除。';
+    const other = this.tasks(section === 'today' ? 'future' : 'today');
+    if (other.some((task: Task): boolean => task.group === group)) return message;
+    if (this.data.checkIns.some((item: CheckInItem): boolean => item.group === group)) {
+      return message + '关联的打卡计划也会移入未分组。';
+    }
+    return message;
+  }
+
   private async deleteGroup(section: string, group: string | null): Promise<void> {
     if (group === null) return;
     let accepted = false;
     try {
       const result = await this.getUIContext().getPromptAction().showDialog(Materials.confirmation(this.palette, {
       title: '删除分组',
-      message: '将本区“' + group + '”中的日程移到未分组，日程不会被删除。',
+      message: this.deleteGroupMessage(section, group),
       buttons: [{ text: '取消', color: this.palette.textSoft }, { text: '删除分组', color: this.palette.danger }]
     }));
       accepted = result.index === 1;
@@ -1905,6 +2053,7 @@ struct Index {
     Stack() {
       TaskCardView({ task: this.currentTask(section, taskId), order: this.currentIndex(section, taskId) + 1,
         showNumber: this.data.settings.autoNumber, showDefaultProgress: this.data.settings.progressDefaultZero,
+        retainCompletedFutureUntilDue: this.data.settings.retainCompletedFutureUntilDue,
         showDates: section === 'future', viewedDate: this.data.currentDate, realDate: todayKey(), palette: this.palette, dragged: this.floatingSource(taskId),
         onToggle: () => this.toggle(this.currentTask(section, taskId), section),
         onEdit: () => this.openEditor(section, this.currentTask(section, taskId)) })
@@ -2001,9 +2150,11 @@ struct Index {
               .borderRadius(12).border({ width: 1, color: this.palette.border, style: BorderStyle.Dashed, radius: 12 })
               .onClick(() => this.openEditor(section)).id('empty-' + section)
           } else {
+            // 保留拖放区的命中高度，开始拖动时列表长度不变。
             Row() {
-              Text(this.dragId || this.dragIsGroup ? '移到列表末尾' : '长按日程拖动排序')
-                .fontSize(11).fontColor(this.palette.textFaint)
+              if (this.dragId || this.dragIsGroup) {
+                Text('移到列表末尾').fontSize(11).fontColor(this.palette.textFaint)
+              }
             }.width('100%').height(40).justifyContent(FlexAlign.Center)
           }
           if (section === 'future') {
@@ -2178,12 +2329,26 @@ struct Index {
       }
       if (this.saveError) {
         Text(this.saveError).fontColor(this.palette.danger).fontSize(12).width('100%').height(36)
-          .onClick(() => this.persist())
+          .id('schedule-retry-save').onClick(() => this.retrySave())
       }
     }.width('100%').onAreaChange((_old: Area, area: Area) => {
       const height = Number(area.height);
       if (Math.abs(height - this.homeNoticeHeight) > 0.5) this.homeNoticeHeight = height;
     })
+  }
+
+  @Builder
+  private archiveFeedback() {
+    Row({ space: 8 }) {
+      Text('已归档 · ' + (this.archiveUndo?.text || '')).fontSize(14).fontColor(this.palette.text)
+        .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Button('撤销', { type: ButtonType.Normal }).id('task-undo-archive').height(44)
+        .fontSize(14).fontColor(this.palette.accent).backgroundColor(Color.Transparent)
+        .accessibilityText('撤销完成，恢复' + (this.archiveUndo?.text || '日程'))
+        .onClick(() => this.undoRecentArchive())
+    }.width('90%').constraintSize({ maxWidth: 460 }).padding({ left: 16, right: 4, top: 4, bottom: 4 })
+      .borderRadius(16).backgroundColor(this.palette.panel)
+      .border({ width: 1, color: this.palette.border }).margin({ bottom: 86 + this.safeBottom })
   }
 
   @Builder
@@ -2406,7 +2571,7 @@ struct Index {
   private modalContent() {
     if (this.modal === 'add' || this.modal === 'edit' || this.modal === 'move') {
       TaskEditor({
-        data: this.data, palette: this.palette, section: this.modal === 'move' ? 'future' : this.editorSection,
+        draftGuard: this.taskDraft, data: this.data, palette: this.palette, section: this.modal === 'move' ? 'future' : this.editorSection,
         task: this.modal === 'add' ? null : this.selectedTask, mode: this.modal,
         targetIndex: this.selectedTarget, targetGroup: this.selectedGroup,
         onAction: (action: AppAction) => this.dispatch(action), onClose: () => { this.closeModal(); },
@@ -2459,7 +2624,12 @@ struct Index {
           Stack() {
             Tabs({ barPosition: BarPosition.End, index: $$this.activeTab, controller: this.tabsController }) {
               TabContent() {
-                this.mainPage()
+                Stack({ alignContent: Alignment.Bottom }) {
+                  this.mainPage()
+                  if (this.archiveUndo && !this.sheetShown && !this.dragId && !this.dragIsGroup) {
+                    this.archiveFeedback()
+                  }
+                }.width('100%').height('100%')
               }.tabBar(BottomTabBarStyle.of(this.displayedTab === 0 ? $r('app.media.house_fill_tab') : $r('app.media.house_tab'), '主页')
                 .id('tab-home').iconStyle({ selectedColor: this.palette.accent, unselectedColor: this.palette.textSoft })
                 .labelStyle({ selectedColor: this.palette.accent, unselectedColor: this.palette.textSoft }))
@@ -2467,8 +2637,9 @@ struct Index {
                 CheckInView({ data: this.data, palette: this.palette, windowWidth: this.viewportWidth,
                   safeBottom: Math.max(0, this.safeBottom - this.tabsBottomPadding()),
                   requestedItemId: this.checkInRequestedId, requestedKey: this.checkInRequestedKey,
-                  requestRevision: this.checkInRequestRevision,
-                  saveError: this.saveError, onRetrySave: () => this.persist(),
+                  requestRevision: this.checkInRequestRevision, draftGuard: this.checkInDraft,
+                  onRequestFinished: () => this.finishCheckInRequest(),
+                  saveError: this.saveError, onRetrySave: () => this.retrySave(),
                   onSharePlan: (id: string) => {
                     if (this.sharePlanId !== id) { this.sharePlanId = id; this.updateGestureProbe(); }
                   },
@@ -2566,8 +2737,12 @@ struct Index {
           dragBar: false, showClose: false,
           radius: { topLeft: 24, topRight: 24, bottomLeft: 24, bottomRight: 24 },
           keyboardAvoidMode: SheetKeyboardAvoidMode.NONE,
+          onWillDismiss: (action: DismissSheetAction): void => {
+            this.taskDraft.request(this.getUIContext(), this.palette, () => action.dismiss());
+          },
           onDisappear: () => {
             if (!this.sheetShown) {
+              this.taskDraft.reset();
               this.modal = '';
             }
           }

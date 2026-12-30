@@ -2,6 +2,7 @@
 import { AppAction, AppData, HistoryEntry, Settings, Task } from './PlanerModel';
 import { applyCheckInAction, normalizeCheckIns, skipCheckInTask, syncCheckInCompletion, syncCheckIns } from './CheckInEngine';
 import { CheckInItem, CheckInRecord } from './CheckInModel';
+import { completeProgress, setProgress, undoProgress } from './CompletionProgress';
 
 export function toKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -68,6 +69,68 @@ export function freshData(): AppData {
   const data = new AppData();
   data.currentDate = todayKey();
   return data;
+}
+
+function calendarDate(key: string): boolean {
+  return typeof key === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(key) && addDays(key, 0) === key;
+}
+
+// 先验证磁盘格式再做旧字段迁移。normalizeData 的宽松默认值不能用于判断文件是否可写。
+export function parseStoredData(text: string): AppData {
+  return normalizeStoredData(JSON.parse(text) as AppData);
+}
+
+export function normalizeStoredData(raw: AppData): AppData {
+  if (!raw || raw.version !== 1 || !calendarDate(raw.currentDate) ||
+    (raw.lastRolloverDate && !calendarDate(raw.lastRolloverDate)) ||
+    !Array.isArray(raw.todayTasks) || !Array.isArray(raw.futureTasks) || !Array.isArray(raw.history) ||
+    !raw.settings || typeof raw.settings !== 'object' || Array.isArray(raw.settings) ||
+    (raw.groups !== undefined && (!Array.isArray(raw.groups) || raw.groups.some(g => typeof g !== 'string'))) ||
+    (raw.checkIns !== undefined && !Array.isArray(raw.checkIns)) ||
+    (raw.checkInRecords !== undefined && !Array.isArray(raw.checkInRecords))) {
+    throw new Error('data.json 的结构或版本不受支持。');
+  }
+  const validTasks = (tasks: Task[]): boolean => Array.isArray(tasks) && tasks.every(t =>
+    !!t && typeof t.id === 'string' && !!t.id.trim() && typeof t.text === 'string' && !!t.text.trim() &&
+    (!t.dueDate || calendarDate(t.dueDate)) && (!t.startDate || calendarDate(t.startDate)) &&
+    (!t.scheduledDate || calendarDate(t.scheduledDate)) && (!t.completedDate || calendarDate(t.completedDate)));
+  if (!validTasks(raw.todayTasks) || !validTasks(raw.futureTasks) ||
+    raw.history.some(h => !h || !calendarDate(h.date) || !validTasks(h.tasks))) {
+    throw new Error('日程或历史记录不完整。');
+  }
+  const data = normalizeData(raw);
+  // 保留旧版删除标记清理和关联日程去重。其他静默丢弃的计划、周期或重复 ID 不允许写回。
+  const deleted = new Set<string>();
+  (raw.checkIns || []).forEach(item => { if (item && item.deleted === true) deleted.add(item.id); });
+  const ids = new Set<string>();
+  const repeated = (task: Task): boolean => {
+    if (ids.has(task.id)) return true;
+    ids.add(task.id);
+    return false;
+  };
+  if (data.todayTasks.some(repeated) || data.futureTasks.some(repeated) || data.history.some(h => h.tasks.some(repeated)) ||
+    data.checkIns.length !== (raw.checkIns || []).filter(item => !item || !item.deleted).length ||
+    data.checkInRecords.length !== (raw.checkInRecords || []).filter(r => !r || !deleted.has(r.itemId)).length) {
+    throw new Error('存在无效或重复的日程、打卡计划或周期记录。');
+  }
+  return data;
+}
+
+// 卡片主动推送、提供方刷新和点击写回使用同一视角，主页面仍保留浏览日期。
+export function dataForToday(data: AppData): AppData {
+  const today = todayKey();
+  let next = data;
+  if (today > realDateOf(data)) {
+    const action = new AppAction('ROLLOVER_TO');
+    action.key = today;
+    next = reduce(data, action);
+  }
+  if (next.currentDate !== today) {
+    const select = new AppAction('SELECT_DATE');
+    select.key = today;
+    next = reduce(next, select);
+  }
+  return next;
 }
 
 function addTaskGroups(data: AppData): void {
@@ -219,22 +282,36 @@ function selectDate(data: AppData, target: string): void {
 
 function rollback(data: AppData, target: string): void {
   if (target >= data.currentDate) return;
-  const back = data.todayTasks.filter((task: Task): boolean => !task.checkInId && !!task.dueDate && task.dueDate > target);
-  data.todayTasks = data.todayTasks.filter((task: Task): boolean => !!task.checkInId || !task.dueDate || task.dueDate <= target);
+  // 手动移入当日保留原始区间供再次改期；隐藏截止日不再代表计划日。
+  const returnsToFuture = (task: Task): boolean => !task.checkInId && !!task.dueDate &&
+    task.dueDate > target && (task.scheduledDate || task.dueDate) > target;
+  const back = data.todayTasks.filter(returnsToFuture);
+  data.todayTasks = data.todayTasks.filter((task: Task): boolean => !returnsToFuture(task));
   back.forEach((task: Task): void => insertFuture(data, task));
   data.currentDate = target;
 }
 
+function setCompleted(task: Task, completed: boolean, date: string): void {
+  if (completed) completeProgress(task);
+  else undoProgress(task);
+  if (task.completed === completed) return;
+  task.completed = completed;
+  task.completedAt = completed ? new Date().toISOString() : null;
+  task.completedDate = completed ? date : null;
+}
+
 function applyProgress(task: Task, progress: number | null | undefined, date: string): void {
   if (progress === undefined) return;
-  if (progress === null) {
-    task.progress = null;
-    return;
-  }
-  task.progress = Math.max(0, Math.min(100, Math.round(progress)));
-  task.completed = task.progress >= 100;
-  task.completedAt = task.completed ? new Date().toISOString() : null;
-  task.completedDate = task.completed ? date : null;
+  setProgress(task, progress);
+  if (task.progress !== null) setCompleted(task, task.progress === 100, date);
+}
+
+// 预览中提前完成的日程，无论从勾选还是进度编辑进入，都遵循同一个保留设置。
+function settlePreviewCompletion(data: AppData, task: Task): void {
+  if (!task.completed || !task.scheduledDate || task.scheduledDate <= realDateOf(data) || !task.dueDate) return;
+  data.todayTasks = data.todayTasks.filter((item: Task): boolean => item.id !== task.id);
+  if (data.settings.retainCompletedFutureUntilDue) insertFuture(data, task);
+  else archiveFuture(data, task, realDateOf(data), task.completedAt || new Date().toISOString());
 }
 
 function addTask(data: AppData, action: AppAction): void {
@@ -274,15 +351,28 @@ function editTask(data: AppData, action: AppAction): void {
   if (!action.text.trim()) return;
   task.text = action.text.trim();
   if (action.group !== undefined) task.group = action.group ? action.group.trim() : null;
+  const wasCompleted = task.completed;
   applyProgress(task, action.progress, realDateOf(data));
-  if (today) return;
+  if (today) {
+    if (!wasCompleted) settlePreviewCompletion(data, task);
+    return;
+  }
+  const previousDue = task.dueDate;
   if (action.startDate !== undefined) task.startDate = action.startDate || null;
   if (action.dueDate !== undefined) {
     task.dueDate = action.dueDate || null;
     task.scheduledDate = task.dueDate;
   }
+  const retained = data.settings.retainCompletedFutureUntilDue && task.completed && !!task.dueDate &&
+    task.dueDate >= realDateOf(data);
+  if (!wasCompleted && task.completed && !retained) {
+    archiveFuture(data, task, realDateOf(data), task.completedAt || new Date().toISOString());
+    return;
+  }
+  // 保持手动排序；只有改期或取消完成使分区变化时才重新插入。
+  if (previousDue === task.dueDate && (retained || !task.dueDate || task.dueDate > data.currentDate)) return;
   data.futureTasks = data.futureTasks.filter((item: Task): boolean => item.id !== task.id);
-  if (data.settings.retainCompletedFutureUntilDue && task.completed && task.dueDate && task.dueDate >= realDateOf(data)) {
+  if (retained) {
     insertFuture(data, task);
   } else if (task.dueDate && task.dueDate <= data.currentDate) data.todayTasks.push(task);
   else if (task.dueDate) insertFuture(data, task);
@@ -293,8 +383,8 @@ function moveTask(data: AppData, action: AppAction): void {
   const task = data.todayTasks.concat(data.futureTasks).find((item: Task): boolean => item.id === action.id);
   if (!task) return;
   if (task.checkInId && action.to !== 'today') return;
-  if (action.to === 'today' && !task.checkInId) task.scheduledDate = data.currentDate;
-  if (action.to === 'future') {
+  if (action.to === 'today' && !task.checkInId && data.futureTasks.includes(task)) task.scheduledDate = data.currentDate;
+  if (action.to === 'future' && (data.todayTasks.includes(task) || action.dueDate !== undefined || action.startDate !== undefined)) {
     task.dueDate = action.dueDate || task.dueDate || null;
     task.scheduledDate = task.dueDate;
     if (action.startDate !== undefined) task.startDate = action.startDate || null;
@@ -310,6 +400,14 @@ function moveTask(data: AppData, action: AppAction): void {
 
 function deleteGroup(data: AppData, action: AppAction): void {
   if (!action.group) return;
+  if (action.section === 'both') {
+    // 编辑器确认的是一次全局操作。两个分区在同一份副本内完成后才同步、落盘。
+    const remove = new AppAction('DELETE_GROUP');
+    remove.group = action.group;
+    remove.section = 'today'; deleteGroup(data, remove);
+    remove.section = 'future'; deleteGroup(data, remove);
+    return;
+  }
   const source = action.section === 'today' ? data.todayTasks : data.futureTasks;
   const other = action.section === 'today' ? data.futureTasks : data.todayTasks;
   if (!other.some((task: Task): boolean => task.group === action.group)) {
@@ -354,12 +452,21 @@ function restore(data: AppData, action: AppAction): void {
     applyCheckInAction(data, undo); return;
   }
   const planned = task.plannedDate;
-  task.completed = false;
-  task.completedAt = null;
-  task.completedDate = null;
+  // 快捷撤销只对应这一次归档，拒绝旧提示覆盖后来发生的完成或恢复。
+  if (action.target === 'original' && (!action.key || task.archivedAt !== action.key)) return;
+  setCompleted(task, false, realDateOf(data));
   task.plannedDate = null;
   task.archivedAt = null;
   removeHistory(data, action.entryDate, action.id);
+  if (action.target === 'original') {
+    const future = !!task.scheduledDate && task.scheduledDate > data.currentDate;
+    const list = future ? data.futureTasks : data.todayTasks;
+    if (future && (action.section !== 'future' || action.toIndex < 0)) insertFuture(data, task);
+    else if ((action.section === 'future') === future && action.toIndex >= 0) {
+      list.splice(Math.min(action.toIndex, list.length), 0, task);
+    } else list.push(task);
+    return;
+  }
   if (action.target === 'today') {
     task.scheduledDate = data.currentDate;
     task.dueDate = data.currentDate > realDateOf(data) ? data.currentDate : null;
@@ -382,6 +489,41 @@ export function placeReceivedTask(data: AppData, task: Task, section: string): v
     (section === 'future' && task.completed && data.settings.retainCompletedFutureUntilDue) : section === 'future') {
     insertFuture(data, task);
   } else { data.todayTasks.push(task); }
+}
+
+// 表单停留期间可能跨日，或在卡片完成、归档了正在编辑的日程。
+export function validateScheduleAction(data: AppData, action: AppAction): string {
+  if ((action.type === 'TOGGLE_TODAY' && !data.todayTasks.some(task => task.id === action.id)) ||
+    (action.type === 'COMPLETE_FUTURE' && !data.futureTasks.some(task => task.id === action.id))) {
+    return '日程已变化，请在最新列表中操作';
+  }
+  if ((action.type === 'RESTORE' || action.type === 'DELETE_HISTORY_TASK') &&
+    !data.history.some(h => h.date === action.entryDate && h.tasks.some(task => task.id === action.id))) {
+    return '这条历史日程已恢复或移除';
+  }
+  if (action.type === 'RESTORE' && action.target === 'original') {
+    if (!action.key || !data.history.some(h => h.date === action.entryDate &&
+      h.tasks.some(task => task.id === action.id && !task.checkInId && task.archivedAt === action.key)) ||
+      data.todayTasks.concat(data.futureTasks).some(task => task.id === action.id)) return '日程已变化，请到历史日程查看';
+  }
+  if (action.type === 'EDIT_TASK' || action.type === 'MOVE_TASK' || action.type === 'DELETE_TASK') {
+    const inToday = data.todayTasks.some(task => task.id === action.id);
+    const future = data.futureTasks.find(task => task.id === action.id);
+    if (!inToday && !future) return '这条日程已归档或移除，请返回列表查看';
+    if (action.type === 'EDIT_TASK' && (action.section === 'today') !== inToday) {
+      return '日程所在列表已变化，请返回列表重新编辑';
+    }
+    if (action.type === 'EDIT_TASK' && future && action.dueDate === future.dueDate && future.completed &&
+      data.settings.retainCompletedFutureUntilDue) return '';
+  }
+  const scheduleFuture = (action.type === 'ADD_TASK' && action.section === 'future') ||
+    (action.type === 'EDIT_TASK' && action.section === 'future') ||
+    (action.type === 'MOVE_TASK' && action.to === 'future' && action.dueDate !== undefined) ||
+    (action.type === 'RESTORE' && action.target === 'future');
+  if (scheduleFuture && (!action.dueDate || !calendarDate(action.dueDate) || action.dueDate <= data.currentDate)) {
+    return '日期已变化，请重新选择未来的截止日期';
+  }
+  return '';
 }
 
 export function reduce(state: AppData, action: AppAction): AppData {
@@ -415,15 +557,8 @@ export function reduce(state: AppData, action: AppAction): AppData {
       if (task) {
         if (task.checkInId && data.checkIns.some((item: CheckInItem): boolean => item.id === task.checkInId && item.deleted)) break;
         const advance = !task.completed && first?.id === task.id && data.settings.autoScrollNextOnComplete;
-        task.completed = !task.completed;
-        task.completedAt = task.completed ? new Date().toISOString() : null;
-        task.completedDate = task.completed ? realDateOf(data) : null;
-        if (task.completed && task.scheduledDate && task.scheduledDate > realDateOf(data) && task.dueDate) {
-          // 预览中提前完成一项未来安排，仍遵循未来完成的保留设置。
-          data.todayTasks = data.todayTasks.filter((item: Task): boolean => item.id !== task.id);
-          if (data.settings.retainCompletedFutureUntilDue) insertFuture(data, task);
-          else archiveFuture(data, task, realDateOf(data), task.completedAt || new Date().toISOString());
-        }
+        setCompleted(task, !task.completed, realDateOf(data));
+        settlePreviewCompletion(data, task);
         if (advance) data.todayAnchorId = data.todayTasks.find((item: Task): boolean => !item.completed)?.id || null;
       }
       break;
@@ -432,11 +567,8 @@ export function reduce(state: AppData, action: AppAction): AppData {
       const task = data.futureTasks.find((item: Task): boolean => item.id === action.id);
       if (task) {
         const retain = data.settings.retainCompletedFutureUntilDue && !!task.dueDate && task.dueDate >= realDateOf(data);
-        task.completed = retain ? !task.completed : true;
-        const now = new Date().toISOString();
-        task.completedAt = task.completed ? now : null;
-        task.completedDate = task.completed ? realDateOf(data) : null;
-        if (!retain) archiveFuture(data, task, realDateOf(data), now);
+        setCompleted(task, !task.completed, realDateOf(data));
+        if (!retain && task.completed) archiveFuture(data, task, realDateOf(data), task.completedAt || new Date().toISOString());
         else if (!task.completed && task.dueDate && task.dueDate <= data.currentDate) {
           // 截止日当天取消完成后恢复原到期规则，立即转入当日处理。
           data.futureTasks = data.futureTasks.filter((item: Task): boolean => item.id !== task.id);

@@ -15,7 +15,7 @@
 | `test-engine.mjs` | 103 项断言通过 |
 | `test-storage.mjs` | 18 项断言通过；内存文件接口模拟 |
 | `test-editor.mjs` | 31 项断言通过，执行真实表单提交方法和引擎 |
-| `test-drag.mjs` | 最终修订后重跑 37 项断言通过，含 240 种边界组合；实际拖动方法与引擎，非触摸渲染测试 |
+| 当轮拖动边界验证 | 最终修订后重跑 37 项断言通过，含 240 种边界组合；实际拖动方法与引擎，非触摸渲染测试 |
 | Hypium Local Test | 5 pass / 0 failure / 0 error，BUILD SUCCESSFUL |
 | 签名构建 | 最终 BUILD SUCCESSFUL，签名 HAP 1,023,691 bytes，写入时间 2026-10-16 00:12:50（本地时间） |
 | 安装 / 启动 | 最终 signed install success / Smoke: PASS；重启后原有任务、未来和分组目录核对通过 |

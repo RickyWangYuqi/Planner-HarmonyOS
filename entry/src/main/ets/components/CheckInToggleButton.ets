@@ -2,6 +2,7 @@ import { Palette } from '../theme/Theme';
 import { Motion, PlanerControlModifier } from '../theme/Appearance';
 import { MaterialButtonScope } from './MaterialButtonScope';
 import { PlanerIcon } from './PlanerIcon';
+import { ToggleGuard } from './ToggleGuard';
 
 // 固定按钮尺寸，只让内部图标、文字转场，完成与撤销不会改变卡片布局。
 @Component
@@ -13,6 +14,7 @@ export struct CheckInToggleButton {
   @Prop historical: boolean = false;
   @Prop buttonId: string = '';
   @State private pressed: boolean = false;
+  private toggleGuard: ToggleGuard = new ToggleGuard();
   onToggle: () => void = (): void => {};
 
   private label(): string {
@@ -60,7 +62,10 @@ export struct CheckInToggleButton {
         else if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.updatePressed(false);
       })
       .onDisAppear((): void => { this.pressed = false; })
-      .onClick((): void => { this.pressed = false; this.onToggle(); })
+      .onClick((): void => {
+        this.pressed = false;
+        if (this.toggleGuard.accept(this.buttonId, Date.now())) this.onToggle();
+      })
   }
 
   build() {

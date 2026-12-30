@@ -1,0 +1,65 @@
+[
+  {
+    "file": "01-今天与未来.png",
+    "width": 1440,
+    "height": 2560,
+    "bytes": 1363961,
+    "sha256": "97AFE11E8C49741BFED455AEC534FA93E85251A5AEBF9495D1497F84FCCE6B40"
+  },
+  {
+    "file": "02-日程进度.png",
+    "width": 1440,
+    "height": 2560,
+    "bytes": 1312062,
+    "sha256": "C7754AE734F1B4FD1D957AAE6D16F2C120EA587ED927F0D8B5BCEEE7ED3D6BC6"
+  },
+  {
+    "file": "03-今日打卡.png",
+    "width": 1440,
+    "height": 2560,
+    "bytes": 1408401,
+    "sha256": "92F166FE77DA16C2CD5496781087EE5D9FC65295E0B2432FE8E40B7A56E7E2C1"
+  },
+  {
+    "file": "04-自动递增.png",
+    "width": 1440,
+    "height": 2560,
+    "bytes": 1343002,
+    "sha256": "B0F30BCF4E1EA2E46686413202195E2860EECB271DE2B968EF05E8583819327F"
+  },
+  {
+    "file": "05-打卡统计.png",
+    "width": 1440,
+    "height": 2560,
+    "bytes": 1560813,
+    "sha256": "9C4B20C70BF6F0EAD764530DA1E4A22EA8BF436D7FC9FC6E19EC7729CBB409C1"
+  },
+  {
+    "file": "06-月历补卡.png",
+    "width": 1440,
+    "height": 2560,
+    "bytes": 1475967,
+    "sha256": "BDF4A973733CF51E16006858293D5E4DC0A0AFC666E740990F7B7EB79DA5FA06"
+  },
+  {
+    "file": "07-每月记录.png",
+    "width": 1440,
+    "height": 2560,
+    "bytes": 1719862,
+    "sha256": "3E661D9C160F795B0DBF3813916F48BF7D0B55DE8D22B5430A3DAFC07931ACD5"
+  },
+  {
+    "file": "08-桌面卡片.png",
+    "width": 1440,
+    "height": 2560,
+    "bytes": 1578497,
+    "sha256": "1794D536F50E00CE5746860EDC2115502462E9BA59828FD6B6DD91951F3FF02C"
+  },
+  {
+    "file": "00-总览.png",
+    "width": 2160,
+    "height": 2304,
+    "bytes": 1564880,
+    "sha256": "F301A0D98A59F77C92A3439BD47000B686DA8D75E993F3DDFB033C1BA761852A"
+  }
+]
